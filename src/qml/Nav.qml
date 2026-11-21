@@ -34,8 +34,8 @@ QtObject {
         }
     }
     readonly property Connections notices: Connections {
-        function onNoticed(text) {
-            nav.notify(text);
+        function onNoticed(text, kind) {
+            nav.notify(text, kind);
         }
 
         target: GameStatus

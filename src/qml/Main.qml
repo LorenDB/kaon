@@ -750,6 +750,11 @@ ApplicationWindow {
                             "text": "Open the game's folder",
                             "run": () => GameStatus.openFolder(root.game)
                         },
+                        GameStatus.canPullUevrLogs(root.game, GameStatus.revision) ? {
+                                                                                         "icon": "copy",
+                                                                                         "text": "Copy UEVR logs",
+                                                                                         "run": () => GameStatus.pullUevrLogs(root.game)
+                                                                                     } : null,
                         root.game !== null && root.game.canOpenSettings ? {
                                                                               "icon": "external",
                                                                               "text": "Steam properties",

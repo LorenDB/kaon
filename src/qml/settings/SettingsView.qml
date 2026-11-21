@@ -133,6 +133,28 @@ Flickable {
             width: parent.width
             wrapMode: Text.Wrap
         }
+
+        Heading {
+            text: "Logs"
+            topPadding: 28
+        }
+
+        VText {
+            bottomPadding: 12
+            color: Theme.glassMuted
+            font.pixelSize: 13
+            text: "Kaon writes what it did to kaon.log. Attach that file when you report a problem."
+            width: parent.width
+            wrapMode: Text.Wrap
+        }
+
+        VButton {
+            icon: "folder"
+            small: true
+            text: "Open the log folder"
+
+            onClicked: GameStatus.showKaonLog()
+        }
     }
 
     Column {

@@ -338,7 +338,7 @@ Item {
     Connections {
         function onProcessFailed(prettyName: string) {
             messageDialog.title = (prettyName !== "" ? prettyName : "A program") + " stopped with an error";
-            messageDialog.text = "Kaon's log has the details: ~/.cache/LorenDB/Kaon/kaon.log";
+            messageDialog.text = "Kaon's log has the details: ~/.cache/LorenDB/Kaon/logs/kaon.log";
             messageDialog.open();
         }
 

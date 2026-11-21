@@ -6,6 +6,7 @@
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
+#include <QFile>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
@@ -15,6 +16,7 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 
@@ -29,6 +31,7 @@
 #include "ModsFilterModel.h"
 #include "Steam.h"
 #include "UEVRAFW.h"
+#include "UevrPlugins.h"
 #include "UnrealVrPlugins.h"
 #include "VrEnvironment.h"
 #include "WinePrefix.h"
@@ -107,6 +110,29 @@ namespace
     {
         return QString::fromLatin1(QMetaEnum::fromType<Game::Store>().valueToKey(static_cast<quint64>(game->store()))) +
                '/' + game->settingsId();
+    }
+
+    // log.txt is the file UEVR's injected DLL writes in each UnrealVRMod/<exe stem> folder.
+    bool isUevrLogFile(const QString &name)
+    {
+        return name.compare("log.txt"_L1, Qt::CaseInsensitive) == 0;
+    }
+
+    QString shareableName(QString name)
+    {
+        name.replace('/'_L1, '-'_L1);
+        name.replace('\\'_L1, '-'_L1);
+        name = name.trimmed();
+        if (name.isEmpty() || name == "."_L1 || name == ".."_L1)
+            return "game"_L1;
+        return name;
+    }
+
+    bool copyReplacing(const QString &from, const QString &to)
+    {
+        if (QFileInfo::exists(to) && !QFile::remove(to))
+            return false;
+        return QFile::copy(from, to);
     }
 } // namespace
 
@@ -931,6 +957,131 @@ void GameStatus::openFolder(Game *game)
         QDesktopServices::openUrl(QUrl::fromLocalFile(game->installDir()));
 }
 
+void GameStatus::showKaonLog()
+{
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const auto dir = cache.isEmpty() ? QString{} : QDir{cache}.filePath("logs"_L1);
+    if (dir.isEmpty() || !QDir{}.mkpath(dir) || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+    {
+        const auto log = dir.isEmpty() ? QString{"kaon.log"_L1} : QDir{dir}.filePath("kaon.log"_L1);
+        emit actionFailed("Couldn't open the log folder"_L1, "Kaon's log is %1."_L1.arg(log));
+        return;
+    }
+    emit noticed("Opened the folder with kaon.log"_L1);
+}
+
+bool GameStatus::canPullUevrLogs(Game *game, int) const
+{
+    if (!game)
+        return false;
+    const auto applies = [](Mod *mod) { return mod->supportsPlugins(); };
+    for (const auto mod : vrMods(game))
+        if (applies(mod))
+            return true;
+    // The Windows build isn't the one running yet, but UEVR is still the mod this game would use.
+    for (const auto mod : otherBuildMods(game))
+        if (applies(mod))
+            return true;
+    return false;
+}
+
+void GameStatus::pullUevrLogs(Game *game)
+{
+    if (!game)
+        return;
+    const auto missing = [this, game] {
+        emit noticed("UEVR hasn't written a log for %1 yet. Play it in VR once, then try again."_L1.arg(game->name()),
+                     "warn"_L1);
+    };
+    if (game->winePrefix().isEmpty())
+    {
+        emit noticed("%1 has no Wine prefix, so UEVR has nowhere to write a log."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
+
+    // UEVR's SHGetSpecialFolderPath(CSIDL_APPDATA) lands here, then UnrealVRMod/<exe stem>/log.txt.
+    const auto roaming = UevrPlugins::roamingDir(game, false);
+    const QDir unrealDir{roaming.isEmpty() ? QString{} : QDir{roaming}.filePath("UnrealVRMod"_L1)};
+    if (roaming.isEmpty() || !unrealDir.exists())
+    {
+        missing();
+        return;
+    }
+
+    struct Found
+    {
+        QString stem;
+        QString path;
+        QString fileName;
+    };
+    QList<Found> found;
+    for (const auto &stem : unrealDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+    {
+        const QDir dir{unrealDir.filePath(stem)};
+        for (const auto &name : dir.entryList(QDir::Files))
+        {
+            if (isUevrLogFile(name))
+                found.append({stem, dir.filePath(name), name});
+        }
+    }
+    if (found.isEmpty())
+    {
+        missing();
+        return;
+    }
+
+    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    const auto root = QDir::cleanPath(QDir{cache}.filePath("uevr-logs"_L1));
+    const auto destRoot = QDir::cleanPath(root + '/'_L1 + shareableName(game->name()));
+    if (cache.isEmpty() || !destRoot.startsWith(root + '/'_L1))
+    {
+        emit actionFailed("Couldn't copy UEVR logs"_L1,
+                          "Kaon couldn't choose a folder to copy %1's logs into."_L1.arg(game->name()));
+        return;
+    }
+
+    QDir{destRoot}.removeRecursively();
+    QString failedFile;
+    // Open the folder that contains log.txt. One stem is the usual case: the launcher folder has no
+    // log, and the shipping folder does. Several stems means the game folder above them.
+    QString opened;
+    int copied = 0;
+    for (const auto &file : found)
+    {
+        const auto destDir = QDir::cleanPath(destRoot + '/'_L1 + shareableName(file.stem));
+        if (!destDir.startsWith(destRoot + '/'_L1) || !QDir{}.mkpath(destDir) ||
+            !copyReplacing(file.path, QDir{destDir}.filePath(file.fileName)))
+        {
+            qCWarning(GameStatusLog) << "Could not copy" << file.path;
+            failedFile = file.fileName;
+            break;
+        }
+        if (opened.isEmpty())
+            opened = destDir;
+        else if (opened != destDir)
+            opened = destRoot;
+        ++copied;
+    }
+    if (!failedFile.isEmpty())
+    {
+        emit actionFailed("Couldn't copy UEVR logs"_L1,
+                          "Kaon couldn't copy %1 out of %2's Proton prefix."_L1.arg(failedFile, game->name()));
+        return;
+    }
+    if (copied == 0 || opened.isEmpty())
+    {
+        missing();
+        return;
+    }
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(opened)))
+    {
+        emit actionFailed("Couldn't open the log folder"_L1,
+                          "UEVR's logs for %1 were copied to %2."_L1.arg(game->name(), opened));
+        return;
+    }
+    emit noticed("Copied UEVR logs for %1"_L1.arg(game->name()));
+}
+
 QList<Mod *> GameStatus::allMods() const
 {
     auto list = ModsFilterModel::allMods();
@@ -965,7 +1116,7 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         if (!(disabling ? UnrealVrPlugins::disable(game) : UnrealVrPlugins::restore(game)))
             emit actionFailed(disabling ? "Couldn't disable the VR plugins"_L1 : "Couldn't restore the VR plugins"_L1,
                               "Kaon couldn't rename a folder in %1's Engine/Binaries/ThirdParty. Its log has the details: "
-                              "~/.cache/LorenDB/Kaon/kaon.log"_L1.arg(game->name()));
+                              "~/.cache/LorenDB/Kaon/logs/kaon.log"_L1.arg(game->name()));
     }
     else if (action == "applyAfwConfig"_L1)
     {
@@ -973,11 +1124,11 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         if (!UEVRAFW::instance()->applyRecommendedConfig(game, &error))
             emit actionFailed("Couldn't write AFW config"_L1, error);
         else
-            emit noticed("Wrote AFW rendering method, Ghosting Fix"_L1
-                         + (UEVRAFW::instance()->isJoeyhodgeRelease(UEVRAFW::instance()->currentRelease())
-                                ? ", and Bootstrap"_L1
-                                : QString{})
-                         + " into UEVR's config for this game."_L1);
+            emit noticed("Wrote AFW rendering method, Ghosting Fix"_L1 +
+                         (UEVRAFW::instance()->isJoeyhodgeRelease(UEVRAFW::instance()->currentRelease()) ?
+                              ", and Bootstrap"_L1 :
+                              QString{}) +
+                         " into UEVR's config for this game."_L1);
     }
     // Soft-hint buttons (e.g. dismissing a warning). Hint keys never match a mod, so this
     // takes nothing from the branch below; unhandled actions simply return false.
@@ -1116,8 +1267,8 @@ void GameStatus::retargetGames(const QList<Game *> &previous, const QList<Game *
 
 void GameStatus::rescanLibraries()
 {
-    for (Store *store :
-         std::initializer_list<Store *>{Steam::instance(), Heroic::instance(), Epic::instance(), Itch::instance(), CustomGames::instance()})
+    for (Store *store : std::initializer_list<Store *>{
+             Steam::instance(), Heroic::instance(), Epic::instance(), Itch::instance(), CustomGames::instance()})
         store->scanStore();
 }
 

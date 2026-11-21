@@ -76,6 +76,14 @@ public:
     Q_INVOKABLE void openSteamProperties(Game *game);
     Q_INVOKABLE void openFolder(Game *game);
 
+    // Opens the folder that holds kaon.log, so it can be attached to a report.
+    Q_INVOKABLE void showKaonLog();
+    // True when a UEVR-family mod can run this game. Those write log.txt under %APPDATA%/UnrealVRMod in its prefix.
+    Q_INVOKABLE bool canPullUevrLogs(Game *game, int revision = 0) const;
+    // Copies that game's UEVR log.txt files out of the prefix into Kaon's cache, then opens the folder
+    // that holds them. A game often has an empty launcher folder beside the one with the log.
+    Q_INVOKABLE void pullUevrLogs(Game *game);
+
     // Downloads the current release when it isn't on disk, then installs it for this game.
     Q_INVOKABLE void installForGame(Game *game, Mod *mod);
 
@@ -97,8 +105,8 @@ signals:
     void chooseExecutable(GameExecutablePickerModel *model);
     // A step's action didn't work, and the checklist can't say why
     void actionFailed(const QString &title, const QString &message);
-    // Something worth a line in the status strip, not a dialog
-    void noticed(const QString &text);
+    // Something worth a line in the status strip, not a dialog. kind is "ok", "warn", or "fail".
+    void noticed(const QString &text, const QString &kind = {});
 
 private:
     explicit GameStatus(QObject *parent = nullptr);

@@ -2,12 +2,13 @@
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
+#include <QFileInfo>
 #include <QIcon>
 #include <QMutex>
 #include <QMutexLocker>
-#include <QQuickStyle>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickStyle>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -54,10 +55,14 @@ namespace
 void logToFile(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
     const QString message = qFormatLogMessage(type, context, msg);
-    static QFile logFile{QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/kaon.log"_L1};
+    // Its own folder, so the file manager isn't full of release caches and appinfo when someone goes to share it.
+    static const QString path = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/logs/kaon.log"_L1;
+    static QFile logFile{path};
     static QMutex mutex;
     {
         QMutexLocker lock{&mutex};
+        if (!logFile.isOpen())
+            QDir{}.mkpath(QFileInfo{path}.absolutePath());
         if (logFile.isOpen() || logFile.open(QIODevice::WriteOnly))
         {
             logFile.write(message.toLatin1() + '\n');
@@ -89,7 +94,7 @@ int main(int argc, char *argv[])
 
     // These needs to exist
     QDir dirMaker;
-    dirMaker.mkpath(QStandardPaths::writableLocation(QStandardPaths::CacheLocation));
+    dirMaker.mkpath(QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/logs"_L1);
     dirMaker.mkpath(QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation));
     dirMaker.mkpath(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation));
 
