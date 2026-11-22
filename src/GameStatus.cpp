@@ -831,6 +831,10 @@ Mod *GameStatus::preferredMod(Game *game, int) const
     for (const auto mod : mods)
         if (mod->settingsGroup() == wanted)
             return mod;
+    // A mod written for this game beats an engine-wide one, so Avowed starts on its own UEVR build.
+    for (const auto mod : mods)
+        if (mod->gameSpecific())
+            return mod;
     return mods.first();
 }
 

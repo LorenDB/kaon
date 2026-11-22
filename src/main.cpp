@@ -14,6 +14,7 @@
 #include <QSysInfo>
 
 #include "Aptabase.h"
+#include "AvowedUEVR.h"
 #include "BepInExConfigManager.h"
 #include "Bepinex.h"
 #include "CustomGames.h"
@@ -130,6 +131,7 @@ int main(int argc, char *argv[])
     Heroic::instance();
     Epic::instance();
 
+    AvowedUEVR::instance();
     BepInExConfigManager::instance();
     Bepinex::instance();
     CustomGames::instance();

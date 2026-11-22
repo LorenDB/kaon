@@ -555,7 +555,9 @@ Item {
 
                     Repeater {
                         model: view.showOtherMods ? GameStatus.allMods().filter(m => m.providesVr && m.type
-                                                                                     === Mod.Launchable) : []
+                                                                                     === Mod.Launchable && (!m.gameSpecific
+                                                                                                             || m.targetsGame(
+                                                                                                                 view.game))) : []
 
                         Flow {
                             id: otherMod
@@ -813,6 +815,10 @@ Item {
                 Column {
                     id: profileSection
 
+                    readonly property bool bundled: {
+                        const revision = GameStatus.revision;
+                        return view.cardMod && view.cardMod.hasBundledProfile();
+                    }
                     readonly property string profileHold: {
                         const revision = GameStatus.revision;
                         if (!view.cardMod || !view.cardMod.supportsProfiles || !view.game)
@@ -860,8 +866,13 @@ Item {
                         text: {
                             if (profileSection.profileHold !== "")
                                 return profileSection.profileHold;
-                            if (profileSection.profileName === "")
-                                return "No profile installed. Pick a profile ZIP to import it for this game.";
+                            if (profileSection.profileName === "") {
+                                return profileSection.bundled ? "No profile installed. This version includes the Avowed profile." :
+                                                                "No profile installed. Pick a profile ZIP to import it for this game.";
+                            }
+                            if (profileSection.bundled)
+                                return "Profile installed (" + profileSection.profileName
+                                       + "). Reinstalling the included one replaces it.";
                             return "Profile installed (" + profileSection.profileName + "). Importing another replaces it.";
                         }
                         width: parent.width
@@ -870,6 +881,22 @@ Item {
 
                     Row {
                         spacing: 8
+
+                        VButton {
+                            enabled: profileSection.profileHold === ""
+                            icon: "plus"
+                            small: true
+                            text: profileSection.profileName === "" ? "Install included profile" : "Reinstall included profile"
+                            visible: profileSection.bundled
+
+                            onClicked: {
+                                const err = view.cardMod.installBundledProfile(view.game);
+                                if (err !== "")
+                                    Nav.notify(err);
+                                else
+                                    Nav.notify("Installed the Avowed profile for " + view.game.name);
+                            }
+                        }
 
                         VButton {
                             enabled: profileSection.profileHold === ""

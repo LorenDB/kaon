@@ -224,6 +224,14 @@ public:
         Q_UNUSED(game)
         return {};
     }
+    // True when the current release includes a profile zip this mod can install itself.
+    Q_INVOKABLE virtual bool hasBundledProfile() const { return false; }
+    // Copies that profile into the game. Returns an error in words meant for the user, or empty on success.
+    Q_INVOKABLE virtual QString installBundledProfile(Game *game)
+    {
+        Q_UNUSED(game)
+        return {};
+    }
 
     // Seconds to wait after the game's binary is seen before this mod opens for manual injection.
     // Unused with auto-attach on: --attach waits for the game by itself.

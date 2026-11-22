@@ -107,6 +107,8 @@ qt_add_qml_module(kaon
         Flatpak.cpp
         Flatpak.h
 
+        mods/AvowedUEVR.cpp
+        mods/AvowedUEVR.h
         mods/BepInExConfigManager.cpp
         mods/BepInExConfigManager.h
         mods/ConfigText.cpp

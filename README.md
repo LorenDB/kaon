@@ -12,8 +12,9 @@ Kaon collects basic anonymous usage information to inform development. You can d
 - Install PureDark's UEVR AFW (Alternate Frame Warping). AFW requires DX12 and about 500 MB of extra VRAM.
 - Install joeyhodge's UEVR fork.
 - Install the .NET runtime in Proton for UEVR.
-- Install Left 4 Dead 2, Portal, and Portal 2 VR mods.
 - Install UUVR for Unity games, along with the BepInEx setup it requires. Only Mono games are supported for now.
+- Install Left 4 Dead 2, Portal, and Portal 2 VR mods.
+- Install letmein-vr's Avowed VR conversion, including the custom UEVR build its releases require. Offered only for Avowed.
 - Enable or disable OpenXR CAS, VR Performance Toolkit, and OptiScaler per game.
 - For mods that need launch options, Kaon reads the options a Steam game already has and gives you a single line to
   paste that preserves them.
