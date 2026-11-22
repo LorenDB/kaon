@@ -833,6 +833,20 @@ Item {
                             return "";
                         return view.cardMod.profileName(view.game);
                     }
+                    // Avowed's own profile stays the one offered. A profile already in place does not hide these.
+                    readonly property var suggestions: {
+                        const ready = UevrProfileCatalog.ready;
+                        if (!ready || bundled || profileHold !== "")
+                            return [];
+                        if (!view.cardMod || !view.cardMod.supportsProfiles || !view.game)
+                            return [];
+                        return UevrProfileCatalog.suggestions(view.game);
+                    }
+
+                    function catalogBusy(archive) {
+                        const activity = UevrProfileCatalog.activity;
+                        return UevrProfileCatalog.isDownloading(archive);
+                    }
 
                     function importProfile(url) {
                         const err = view.cardMod.importProfile(view.game, url);
@@ -867,12 +881,20 @@ Item {
                             if (profileSection.profileHold !== "")
                                 return profileSection.profileHold;
                             if (profileSection.profileName === "") {
+                                if (profileSection.suggestions.length > 0) {
+                                    const tags = profileSection.suggestions[0].tags;
+                                    return tags !== "" ? "No profile installed. The community catalog lists this game ("
+                                           + tags + ")." : "No profile installed. The community catalog has profiles for this game.";
+                                }
                                 return profileSection.bundled ? "No profile installed. This version includes the Avowed profile." :
                                                                 "No profile installed. Pick a profile ZIP to import it for this game.";
                             }
                             if (profileSection.bundled)
                                 return "Profile installed (" + profileSection.profileName
                                        + "). Reinstalling the included one replaces it.";
+                            if (profileSection.suggestions.length > 0)
+                                return "Profile installed (" + profileSection.profileName
+                                       + "). Installing one from the catalog replaces it.";
                             return "Profile installed (" + profileSection.profileName + "). Importing another replaces it.";
                         }
                         width: parent.width
@@ -921,6 +943,89 @@ Item {
                                                            Nav.notify("Removed profile for " + view.game.name);
                                                    }, true)
                         }
+                    }
+
+                    Repeater {
+                        model: profileSection.suggestions
+
+                        Column {
+                            id: suggestionRow
+
+                            required property int index
+                            required property var modelData
+
+                            spacing: 4
+                            width: profileSection.width
+
+                            VText {
+                                font.pixelSize: 13
+                                font.weight: Font.Bold
+                                text: suggestionRow.modelData.date !== "" ? suggestionRow.modelData.author + "  ·  "
+                                       + suggestionRow.modelData.date : suggestionRow.modelData.author
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                            }
+
+                            VText {
+                                color: Theme.glassMuted
+                                elide: Text.ElideRight
+                                font.pixelSize: 13
+                                maximumLineCount: 4
+                                text: suggestionRow.modelData.description
+                                visible: text !== ""
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                            }
+
+                            Row {
+                                spacing: 8
+
+                                VButton {
+                                    enabled: profileSection.profileHold === ""
+                                             && !profileSection.catalogBusy(suggestionRow.modelData.archive)
+                                    icon: "plus"
+                                    small: true
+                                    text: profileSection.catalogBusy(suggestionRow.modelData.archive) ? "Downloading" : "Install"
+
+                                    onClicked: UevrProfileCatalog.downloadProfile(view.game, suggestionRow.modelData.archive)
+                                }
+
+                                VText {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    color: Theme.glassFaint
+                                    elide: Text.ElideMiddle
+                                    font.pixelSize: 12
+                                    text: suggestionRow.modelData.archive
+                                    width: Math.max(0, profileSection.width - 140)
+                                }
+                            }
+                        }
+                    }
+
+                    Connections {
+                        function onProfileReady(game, archive, file, hasDll) {
+                            if (game !== view.game) {
+                                UevrProfileCatalog.discardProfile(archive);
+                                return;
+                            }
+                            const use = () => {
+                                profileSection.importProfile(file);
+                                UevrProfileCatalog.discardProfile(archive);
+                            };
+                            if (hasDll) {
+                                Nav.confirm("Trust the plugins in this profile?",
+                                            "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
+                                            "Import anyway", use, true);
+                            } else {
+                                use();
+                            }
+                        }
+
+                        function onProfileDownloadFailed(message) {
+                            Nav.notify(message, "fail");
+                        }
+
+                        target: UevrProfileCatalog
                     }
 
                     FileDialog {

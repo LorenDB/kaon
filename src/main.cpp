@@ -35,6 +35,7 @@
 #include "UEVRAFW.h"
 #include "UEVRJoeyhodge.h"
 #include "UUVR.h"
+#include "UevrProfileCatalog.h"
 #include "UpdateChecker.h"
 #include "VrEnvironment.h"
 #include "VrOverlay.h"
@@ -150,6 +151,7 @@ int main(int argc, char *argv[])
     UEVR::instance();
     UEVRAFW::instance();
     UEVRJoeyhodge::instance();
+    UevrProfileCatalog::instance();
     UUVR::instance();
     UUVRLegacy::instance();
     UpdateChecker::instance();
