@@ -28,7 +28,16 @@ namespace VrEnvironment
         bool hasOpenXr = false;
         // "SteamVR", "Monado", ... when the active OpenXR manifest names one
         QString activeRuntimeName;
+        // OpenVR runtime directory that won: VR_OVERRIDE when it points at a
+        // real directory, otherwise the first existing entry in
+        // openvrpaths.vrpath. Empty when hasOpenVr is false.
+        QString openVrRuntimePath;
+        bool openVrFromOverride = false;
+        // True when XR_RUNTIME_JSON selected the OpenXR runtime.
+        bool openXrFromOverride = false;
         bool hasAny() const { return hasOpenVr || hasOpenXr; }
+        // "OpenVR SteamVR (/path), OpenXR Monado" for the startup log.
+        QString summary() const;
     };
 
     // Reads the host configuration. Cheap (two small JSON files) and cached for
@@ -53,6 +62,8 @@ namespace VrEnvironment
     {
         // The same checks against explicit contents/paths, for unit tests.
         bool hasOpenVrRuntime(const QString &vrpathJson, const QString &vrOverride);
+        // The directory hasOpenVrRuntime accepted, or empty when it would return false.
+        QString openVrRuntimeDirectory(const QString &vrpathJson, const QString &vrOverride);
         // activeRuntimePath is the manifest file the JSON was read from. A relative
         // library_path is resolved against that file, following symlinks.
         bool hasOpenXrRuntime(const QString &activeRuntimeJson,

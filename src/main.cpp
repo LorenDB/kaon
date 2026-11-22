@@ -36,6 +36,7 @@
 #include "UEVRJoeyhodge.h"
 #include "UUVR.h"
 #include "UpdateChecker.h"
+#include "VrEnvironment.h"
 #include "VrOverlay.h"
 #include "VrPerfKit.h"
 #include "Wine.h"
@@ -112,6 +113,7 @@ int main(int argc, char *argv[])
     qInfo() << "This log only represents the most recent run of Kaon!";
     qInfo() << "Kaon" << KAON_APP_VERSION << "built for" << QSysInfo::buildCpuArchitecture() << "running on"
             << QSysInfo::prettyProductName() << QSysInfo::currentCpuArchitecture() << "kernel" << QSysInfo::kernelVersion();
+    qInfo().noquote() << "System default VR runtimes:" << VrEnvironment::detect().summary();
 
     Aptabase::init("aptabase.lorendb.dev"_L1, "A-SH-5394792661"_L1);
     Aptabase::instance()->track("startup"_L1);

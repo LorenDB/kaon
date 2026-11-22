@@ -53,27 +53,32 @@ namespace
     }
 } // namespace
 
-bool VrEnvironment::Test::hasOpenVrRuntime(const QString &vrpathJson, const QString &vrOverride)
+QString VrEnvironment::Test::openVrRuntimeDirectory(const QString &vrpathJson, const QString &vrOverride)
 {
     // An explicit runtime override (xrizer, OpenComposite) counts when it points
     // somewhere real. It is checked first so a stale vrpath file can't hide it.
     if (dirExists(vrOverride))
-        return true;
+        return vrOverride;
 
     if (vrpathJson.isEmpty())
-        return false;
+        return {};
     const auto doc = QJsonDocument::fromJson(vrpathJson.toUtf8());
     if (!doc.isObject())
-        return false;
+        return {};
     const auto runtime = doc.object().value("runtime"_L1);
     // vrpathreg writes "runtime" as an array of candidate directories.
     const auto candidates = runtime.isArray() ? runtime.toArray() : QJsonArray{runtime};
     for (const auto &candidate : candidates)
     {
         if (candidate.isString() && dirExists(candidate.toString()))
-            return true;
+            return candidate.toString();
     }
-    return false;
+    return {};
+}
+
+bool VrEnvironment::Test::hasOpenVrRuntime(const QString &vrpathJson, const QString &vrOverride)
+{
+    return !openVrRuntimeDirectory(vrpathJson, vrOverride).isEmpty();
 }
 
 bool VrEnvironment::Test::hasOpenXrRuntime(const QString &activeRuntimeJson,
@@ -120,15 +125,38 @@ VrEnvironment::Status VrEnvironment::detect()
     const auto vrpathJson = readText(openvrPathsFile());
     const auto activeJson = readText(openXrActiveRuntimeFile());
 
-    cached.hasOpenVr = Test::hasOpenVrRuntime(vrpathJson, vrOverride);
+    cached.openVrRuntimePath = Test::openVrRuntimeDirectory(vrpathJson, vrOverride);
+    cached.hasOpenVr = !cached.openVrRuntimePath.isEmpty();
+    cached.openVrFromOverride = cached.hasOpenVr && dirExists(vrOverride);
     cached.hasOpenXr = Test::hasOpenXrRuntime(activeJson, xrRuntimeJson, openXrActiveRuntimeFile());
     // Prefer the override's manifest name when one is forced, otherwise the
     // registered runtime's own name ("SteamVR", "Monado", ...).
-    if (!xrRuntimeJson.isEmpty() && fileExists(xrRuntimeJson))
+    cached.openXrFromOverride = !xrRuntimeJson.isEmpty() && fileExists(xrRuntimeJson);
+    if (cached.openXrFromOverride)
         cached.activeRuntimeName = Test::openXrRuntimeName(readText(xrRuntimeJson));
     else
         cached.activeRuntimeName = Test::openXrRuntimeName(activeJson);
     return cached;
+}
+
+QString VrEnvironment::Status::summary() const
+{
+    QString openVr = "no OpenVR runtime"_L1;
+    if (hasOpenVr)
+    {
+        const auto name = QFileInfo{openVrRuntimePath}.fileName();
+        openVr = openVrFromOverride ? "OpenVR %1 (%2, VR_OVERRIDE)"_L1.arg(name, openVrRuntimePath) :
+                                      "OpenVR %1 (%2)"_L1.arg(name, openVrRuntimePath);
+    }
+
+    QString openXr;
+    if (!hasOpenXr)
+        openXr = "no OpenXR runtime"_L1;
+    else if (openXrFromOverride)
+        openXr = "OpenXR %1 (XR_RUNTIME_JSON)"_L1.arg(activeRuntimeName.isEmpty() ? "installed"_L1 : activeRuntimeName);
+    else
+        openXr = "OpenXR "_L1 + (activeRuntimeName.isEmpty() ? "installed"_L1 : activeRuntimeName);
+    return openVr + ", "_L1 + openXr;
 }
 
 bool VrEnvironment::isProtonWineBinary(const QString &wineBinary)
