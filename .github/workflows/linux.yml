@@ -55,9 +55,11 @@ jobs:
 
       - name: Build release package
         run: |
-          # remove problematic QSql drivers
-          rm -f "$QT_ROOT_DIR/plugins/sqldrivers/libqsqlmimer.so"
-          rm -f "$QT_ROOT_DIR/plugins/sqldrivers/libqsqloci.so"
+          # Kaon only opens SQLite (the itch butler database). The other Qt SQL
+          # plugins pull client libraries that the runner does not have —
+          # MySQL's libmysqlclient.so.21 is what fails the deploy — and they
+          # are unused at runtime.
+          find "$QT_ROOT_DIR/plugins/sqldrivers" -name 'libqsql*.so' ! -name 'libqsqlite.so' -delete
 
           # Bundle unzip and 7za so the AppImage unpacks downloads on systems that don't have them installed.
           # Archive.cpp prefers these bundled copies over the host's PATH.
