@@ -18,6 +18,7 @@
 #include "BepInExConfigManager.h"
 #include "Bepinex.h"
 #include "CustomGames.h"
+#include "CyberpunkVR.h"
 #include "Dotnet.h"
 #include "Epic.h"
 #include "Gamepad.h"
@@ -138,6 +139,7 @@ int main(int argc, char *argv[])
     BepInExConfigManager::instance();
     Bepinex::instance();
     CustomGames::instance();
+    CyberpunkVR::instance();
     Dotnet::instance();
     Gamepad::instance();
     GamesFilterModel::instance();

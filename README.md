@@ -15,6 +15,8 @@ Kaon collects basic anonymous usage information to inform development. You can d
 - Install UUVR for Unity games, along with the BepInEx setup it requires. Only Mono games are supported for now.
 - Install Left 4 Dead 2, Portal, and Portal 2 VR mods.
 - Install letmein-vr's Avowed VR conversion, including the custom UEVR build its releases require. Offered only for Avowed.
+- Install dariulone's Cyberpunk VR Port (0.2.5+ self-contained builds) for Cyberpunk 2077, with the `WINEDLLOVERRIDES`
+  launch option its loader requires.
 - Enable or disable OpenXR CAS, VR Performance Toolkit, and OptiScaler per game.
 - For mods that need launch options, Kaon reads the options a Steam game already has and gives you a single line to
   paste that preserves them.
