@@ -8,7 +8,6 @@
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QLoggingCategory>
-#include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
@@ -55,60 +54,52 @@ namespace
         }
     };
 
-    constexpr int SteamPlayManifests = 891390;
+    constexpr AppId_t SteamPlayManifests = 891390;
 
     CompatTools readValveCompatTools(AppInfoVDF *library)
     {
         CompatTools compat;
         if (!library)
             return compat;
-        // Held across the lookup and the section parse. A reload swaps the bytes those pointers use.
-        QMutexLocker lock{&appInfoVdfMutex()};
-        auto *info = library->game(SteamPlayManifests);
-        if (!info)
+        const auto sections = library->parseApp(SteamPlayManifests);
+        if (!sections)
         {
-            qCWarning(SteamLog) << "No Steam Play manifests in appinfo.vdf. Only compatibility tools chosen in a game's"
+            qCWarning(SteamLog) << "No Steam Play manifests in appinfo cache. Only compatibility tools chosen in a game's"
                                 << "Steam properties will be detected";
             return compat;
         }
 
-        AppInfoVDF::AppInfo::Section section;
-        AppInfoVDF::AppInfo::SectionDesc desc{};
-        desc.blob = info->getRootSection(&desc.size);
-        section.parse(desc);
-
         const auto toolsPrefix = "appinfo.extended.compat_tools."_L1;
         const auto mappingsPrefix = "appinfo.extended.app_mappings."_L1;
-        for (const auto &finished : std::as_const(section.finished_sections))
+        for (const auto &finished : *sections)
         {
             if (finished.name.startsWith(toolsPrefix))
             {
                 QStringList names{finished.name.sliced(toolsPrefix.size())};
                 CompatTools::Tool tool{names.constFirst()};
-                for (const auto &[key, value] : std::as_const(finished.keys))
+                for (const auto &kv : finished.keys)
                 {
-                    if (value.first != AppInfoVDF::AppInfo::Section::String)
+                    if (kv.type != AppInfoVDF::ValueType::String)
                         continue;
-                    const QString text = static_cast<const char *>(value.second);
-                    if (key == "display_name"_L1)
-                        tool.displayName = text;
-                    else if (key == "from_oslist"_L1)
-                        tool.runsWindows = text.contains("windows"_L1);
-                    else if (key == "aliases"_L1)
-                        names += text.split(','_L1, Qt::SkipEmptyParts);
+                    if (kv.key == "display_name"_L1)
+                        tool.displayName = kv.stringValue;
+                    else if (kv.key == "from_oslist"_L1)
+                        tool.runsWindows = kv.stringValue.contains("windows"_L1);
+                    else if (kv.key == "aliases"_L1)
+                        names += kv.stringValue.split(','_L1, Qt::SkipEmptyParts);
                 }
                 for (const auto &name : std::as_const(names))
                     compat.tools.insert(name.toLower(), tool);
             }
             else if (finished.name.startsWith(mappingsPrefix))
             {
-                for (const auto &[key, value] : std::as_const(finished.keys))
+                for (const auto &kv : finished.keys)
                 {
-                    if (key != "tool"_L1 || value.first != AppInfoVDF::AppInfo::Section::String)
+                    if (kv.key != "tool"_L1 || kv.type != AppInfoVDF::ValueType::String)
                         continue;
                     // Valve leaves entries with an empty tool behind when it withdraws a mapping
-                    if (const QString tool = static_cast<const char *>(value.second); !tool.isEmpty())
-                        compat.valveDefaults.insert(finished.name.sliced(mappingsPrefix.size()), tool);
+                    if (!kv.stringValue.isEmpty())
+                        compat.valveDefaults.insert(finished.name.sliced(mappingsPrefix.size()), kv.stringValue);
                 }
             }
         }
@@ -474,14 +465,14 @@ namespace
     ClientLibrary scanSteamClient(const QString &steamRoot, const QString &flatpakAppId, const QString &name, bool log)
     {
         ClientLibrary result;
-        const QFileInfo appInfo{steamRoot + "/appcache/appinfo.vdf"_L1};
-        if (appInfo.isFile())
-            result.appInfoMtime = appInfo.lastModified();
+        result.appInfoMtime = AppInfoVDF::latestModified(steamRoot);
 
         const QStringList indexes = {
             steamRoot + "/steamapps/libraryfolders.vdf"_L1,
             steamRoot + "/config/libraryfolders.vdf"_L1,
+            steamRoot + "/appcache"_L1,
             steamRoot + "/appcache/appinfo.vdf"_L1,
+            steamRoot + "/appcache/appinfo"_L1,
         };
         result.watchPaths << steamRoot + "/steamapps"_L1;
         for (const auto &index : indexes)
@@ -705,6 +696,7 @@ public:
               const QStringList &libraries,
               const QString &steamRoot,
               const QString &flatpakAppId,
+              AppInfoVDF *appInfo,
               const CompatTools &compat,
               const Manifest &manifest,
               const PrefixIndex &prefixes,
@@ -775,83 +767,50 @@ public:
         }
 
         bool idOk = false;
-        const auto numericId = m_id.toInt(&idOk);
+        const auto numericId = m_id.toUInt(&idOk);
         {
-            QMutexLocker lock{&appInfoVdfMutex()};
-            auto *library = AppInfoVDF::load(steamRoot + "/appcache/appinfo.vdf"_L1);
-            auto *info = idOk && library ? library->game(numericId) : nullptr;
-            if (!info)
+            const auto sections = idOk && appInfo ? appInfo->parseApp(numericId) : std::nullopt;
+            if (!sections)
             {
                 qCWarning(SteamLog) << "No appinfo entry for" << m_id << "under" << steamRoot;
                 if (missingAppInfo != nullptr)
                     *missingAppInfo = true;
                 return;
             }
-            AppInfoVDF::AppInfo::Section section;
-            AppInfoVDF::AppInfo::SectionDesc app_desc{};
 
-            app_desc.blob = info->getRootSection(&app_desc.size);
-            section.parse(app_desc);
-
-            constexpr auto parseInt = [](const auto type, const auto &value) -> int64_t {
-                switch (type)
-                {
-                case AppInfoVDF::AppInfo::Section::Int32:
-                    return *static_cast<int32_t *>(value);
-                case AppInfoVDF::AppInfo::Section::Int64:
-                    return *static_cast<int64_t *>(value);
-                case AppInfoVDF::AppInfo::Section::String:
-                    return std::stoi(static_cast<char *>(value));
-                default:
-                    return 0;
-                }
-            };
-
-            constexpr auto parseDouble = [](const auto type, const auto &value) -> int64_t {
-                switch (type)
-                {
-                case AppInfoVDF::AppInfo::Section::Int32:
-                    return *static_cast<int32_t *>(value);
-                case AppInfoVDF::AppInfo::Section::Int64:
-                    return *static_cast<int64_t *>(value);
-                case AppInfoVDF::AppInfo::Section::String:
-                    return std::stod(static_cast<char *>(value));
-                default:
-                    return 0;
-                }
-            };
-
-            for (auto &section : section.finished_sections)
+            for (const auto &section : *sections)
             {
                 if (section.name.startsWith("appinfo.config.launch."_L1))
                 {
-                    int id = section.name.split('.').at(3).toInt();
+                    const auto parts = section.name.split('.'_L1);
+                    if (parts.size() < 4)
+                        continue;
+                    const int id = parts.at(3).toInt();
                     if (!m_executables.contains(id))
                         m_executables[id] = {};
-                    for (const auto &[key, value] : std::as_const(section.keys))
+                    for (const auto &kv : section.keys)
                     {
-                        if (key == "executable"_L1)
-                            m_executables[id].executable =
-                                resolveWindowsPath(m_installDir, static_cast<const char *>(value.second));
-                        else if (key == "type"_L1)
+                        if (kv.key == "executable"_L1 && kv.type == AppInfoVDF::ValueType::String)
+                            m_executables[id].executable = resolveWindowsPath(m_installDir, kv.stringValue);
+                        else if (kv.key == "type"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
-                            if (QString type{static_cast<const char *>(value.second)}; type == "vr" || type == "openxr")
+                            if (kv.stringValue == "vr"_L1 || kv.stringValue == "openxr"_L1)
                                 m_features.setFlag(Feature::VR);
                         }
-                        else if (key == "oslist"_L1)
+                        else if (kv.key == "oslist"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
-                            const QString os = static_cast<const char *>(value.second);
-                            if (os.contains("windows"_L1))
+                            if (kv.stringValue.contains("windows"_L1))
                                 m_executables[id].platform = Platform::Windows;
-                            if (os.contains("linux"_L1))
+                            if (kv.stringValue.contains("linux"_L1))
                                 m_executables[id].platform = Platform::Linux;
-                            if (os.contains("macos"_L1))
+                            if (kv.stringValue.contains("macos"_L1))
                                 m_executables[id].platform = Platform::MacOS;
                         }
-                        else if (key == "osarch"_L1)
+                        else if (kv.key == "osarch"_L1)
                         {
                             // Only a fallback. detectArchitectures() replaces it with what the executable itself says.
-                            const QString arch = static_cast<const char *>(value.second);
+                            const QString arch =
+                                kv.type == AppInfoVDF::ValueType::String ? kv.stringValue : QString::number(kv.intValue);
                             if (arch == "32"_L1)
                                 m_executables[id].arch = Architecture::x86;
                             else if (arch == "64"_L1)
@@ -859,18 +818,17 @@ public:
                         }
                     }
                 }
-
                 else if (section.name == "appinfo.common.library_assets.logo_position"_L1)
                 {
-                    for (const auto &[key, value] : std::as_const(section.keys))
+                    for (const auto &kv : section.keys)
                     {
-                        if (key == "width_pct"_L1)
-                            m_logoWidth = parseDouble(value.first, value.second);
-                        else if (key == "height_pct"_L1)
-                            m_logoHeight = parseDouble(value.first, value.second);
-                        else if (key == "pinned_position"_L1)
+                        if (kv.key == "width_pct"_L1)
+                            m_logoWidth = kv.asDouble();
+                        else if (kv.key == "height_pct"_L1)
+                            m_logoHeight = kv.asDouble();
+                        else if (kv.key == "pinned_position"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
-                            QString posStr = static_cast<char *>(value.second);
+                            const auto &posStr = kv.stringValue;
                             if (posStr.startsWith("Center"_L1))
                                 m_logoVPosition = LogoPosition::Center;
                             else if (posStr.startsWith("Top"_L1) || posStr.startsWith("Upper"_L1))
@@ -887,18 +845,18 @@ public:
                         }
                     }
                 }
-                else if (section.name == "appinfo.common")
+                else if (section.name == "appinfo.common"_L1)
                 {
-                    for (const auto &[key, value] : std::as_const(section.keys))
+                    for (const auto &kv : section.keys)
                     {
-                        if (key == "name"_L1 && m_name.isEmpty())
-                            m_name = static_cast<const char *>(value.second);
-                        else if (key == "installdir"_L1 && m_installDir.isEmpty())
-                            m_installDir = steamDrive + "/steamapps/common/"_L1 + static_cast<const char *>(value.second);
-                        else if (key == "type"_L1)
+                        if (kv.key == "name"_L1 && kv.type == AppInfoVDF::ValueType::String && m_name.isEmpty())
+                            m_name = kv.stringValue;
+                        else if (kv.key == "installdir"_L1 && kv.type == AppInfoVDF::ValueType::String &&
+                                 m_installDir.isEmpty())
+                            m_installDir = steamDrive + "/steamapps/common/"_L1 + kv.stringValue;
+                        else if (kv.key == "type"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
-                            QString type{static_cast<const char *>(value.second)};
-                            type = type.toLower();
+                            const QString type = kv.stringValue.toLower();
                             if (type == "game"_L1 || type == "beta"_L1)
                                 m_type = AppType::Game;
                             else if (type == "application"_L1)
@@ -910,9 +868,10 @@ public:
                             else if (type == "music"_L1)
                                 m_type = AppType::Music;
                         }
-                        else if (key == "icon"_L1 || key == "clienticon"_L1)
+                        else if ((kv.key == "icon"_L1 || kv.key == "clienticon"_L1) &&
+                                 kv.type == AppInfoVDF::ValueType::String)
                         {
-                            const QString logoId{static_cast<const char *>(value.second)};
+                            const auto &logoId = kv.stringValue;
 
                             // We prefer to use the .jpg but will fall back to the .ico if the .jpg is available
                             if (QFileInfo fi{u"%1/appcache/librarycache/%2/%3.jpg"_s.arg(steamRoot, m_id, logoId)};
@@ -922,14 +881,14 @@ public:
                                      fi.exists() && !m_icon.isEmpty())
                                 m_icon = "file://"_L1 + fi.absoluteFilePath();
                         }
-                        else if ((key == "openvrsupport"_L1 || key == "openxrsupport"_L1) &&
+                        else if ((kv.key == "openvrsupport"_L1 || kv.key == "openxrsupport"_L1) &&
                                  !m_features.testFlag(Feature::VR))
-                            m_features.setFlag(Feature::VR, parseInt(value.first, value.second));
-                        else if (key == "onlyvrsupport"_L1)
+                            m_features.setFlag(Feature::VR, kv.asInt() != 0);
+                        else if (kv.key == "onlyvrsupport"_L1)
                         {
                             // openvrsupport earlier in this section may already have set VR. Still
                             // clear flatscreen, or a VR-only game is labeled as if it also runs flat.
-                            if (bool vrOnly = parseInt(value.first, value.second); vrOnly)
+                            if (kv.asInt() != 0)
                             {
                                 m_features.setFlag(Feature::VR);
                                 m_features.setFlag(Feature::Flatscreen, false);
@@ -937,11 +896,12 @@ public:
                         }
                     }
                 }
-                else if (section.name == "appinfo.extended")
+                else if (section.name == "appinfo.extended"_L1)
                 {
-                    for (const auto &[key, value] : std::as_const(section.keys))
+                    for (const auto &kv : section.keys)
                     {
-                        if (key == "vacmacmodulecache"_L1 || key == "vacmodulecache"_L1 || key == "vacmodulefilename"_L1)
+                        if (kv.key == "vacmacmodulecache"_L1 || kv.key == "vacmodulecache"_L1 ||
+                            kv.key == "vacmodulefilename"_L1)
                             m_features.setFlag(Feature::Anticheat);
                     }
                 }
@@ -1161,7 +1121,9 @@ Steam::Steam(QObject *parent)
         paths << install.path + "/steamapps"_L1;
         paths << install.path + "/steamapps/libraryfolders.vdf"_L1;
         paths << install.path + "/config/libraryfolders.vdf"_L1;
+        paths << install.path + "/appcache"_L1;
         paths << install.path + "/appcache/appinfo.vdf"_L1;
+        paths << install.path + "/appcache/appinfo"_L1;
     }
     applyLibraryWatch(paths);
     countAsLauncher();
@@ -1293,7 +1255,8 @@ bool Steam::readLibrary(QList<Game *> &games)
         install.count = 0;
         install.hasSteamVR = false;
         // Each client has its own appinfo. The native cache lists owned apps the Flatpak install may not run.
-        auto compat = readValveCompatTools(AppInfoVDF::load(install.path + "/appcache/appinfo.vdf"_L1));
+        auto *appInfo = AppInfoVDF::loadForSteamRoot(install.path);
+        auto compat = readValveCompatTools(appInfo);
         readChosenCompatTools(install.path, compat);
 
         QElapsedTimer elapsed;
@@ -1318,6 +1281,7 @@ bool Steam::readLibrary(QList<Game *> &games)
                                            scanned.libraryPaths,
                                            install.path,
                                            install.flatpakAppId,
+                                           appInfo,
                                            compat,
                                            manifest,
                                            prefixes,

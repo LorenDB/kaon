@@ -13,8 +13,8 @@
 //
 // THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 // IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL
-// THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 // LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
 // FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 // DEALINGS IN THE SOFTWARE.
@@ -23,18 +23,23 @@
 // This file was originally part of the Special K Injection Frontend (https://github.com/SpecialKO/SKIF).
 // It has been modified to work in Kaon. These modifications include, but are not limited to, deleting
 // parts that are irrelevant to Kaon's operation, migrating code to use modern C++ idioms, using Qt
-// functionality where possible, and targeting Linux instead of Windows.
+// functionality where possible, adding support for sharded v42 appinfo caches, and targeting Linux
+// instead of Windows.
 
 #include "VDF.h"
 
-#include <limits>
+#include <cstring>
+#include <vector>
 
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QMutexLocker>
+#include <QRecursiveMutex>
 #include <QStandardPaths>
+#include <QTextStream>
+#include <QtEndian>
 
 #include "stores/Steam.h"
 
@@ -42,46 +47,322 @@ Q_LOGGING_CATEGORY(VDFLog, "vdf")
 
 namespace
 {
-    constexpr uint32_t LAST_STEAM_APP = 0;
+    constexpr uint32_t AppInfoMagicPrefix = 0x075644u;
+    constexpr uint32_t Version39 = 0x27u;
+    constexpr uint32_t Version40 = 0x28u;
+    constexpr uint32_t Version41 = 0x29u;
+    constexpr uint32_t Version42 = 0x2Au;
+    constexpr uint32_t LastSteamApp = 0;
+
     // One app's binary KV. Larger than this is a corrupt size field; scanning it walks off the record
     // and looks like a hang on that app id.
     constexpr size_t MaxAppKvBytes = 64 * 1024 * 1024;
 
-    // Which library's string table Section::parse should read. appinfo.vdf v0x29 keeps
-    // strings in a table that belongs to that file, and two Steam installs can differ.
-    AppInfoVDF *g_parsing = nullptr;
+    // Header sizes in bytes for legacy appinfo.vdf app records (including appid and size).
+    constexpr size_t AppInfo27HeaderSize = 48; // 4+4+4+4+8+20+4
+    constexpr size_t AppInfo28HeaderSize = 68; // AppInfo27 + 20-byte binary SHA-1
+
+    // Header size in bytes for v42 shard files (11 uint32_t fields).
+    constexpr size_t ShardHeaderSize = 44;
+    // Fixed preamble of each v42 index entry (appid, data_offset, data_size, summary_size).
+    constexpr size_t ShardIndexEntryHeaderSize = 16;
+    // Leading binary VDF SHA-1 hash inside each v42 data entry.
+    constexpr size_t BinarySha1Size = 20;
+
+    enum class TokenOp : uint8_t
+    {
+        SectionBegin = 0x00,
+        String = 0x01,
+        Int32 = 0x02,
+        Float32 = 0x03,
+        Pointer = 0x04,
+        WideString = 0x05,
+        Color = 0x06,
+        UInt64 = 0x07,
+        SectionEnd = 0x08,
+        Int64 = 0x0A,
+    };
+
+    template<typename T>
+    T readLe(const uint8_t *ptr)
+    {
+        T raw{};
+        std::memcpy(&raw, ptr, sizeof(T));
+        return qFromLittleEndian(raw);
+    }
+
+    // Steam assigns each app to a v42 shard using the low bits of the MurmurHash3 32-bit finalizer.
+    uint32_t shardIndexForApp(AppId_t appId, uint32_t shardCount)
+    {
+        uint32_t h = appId;
+        h ^= h >> 16;
+        h *= 0x85EBCA6Bu;
+        h ^= h >> 13;
+        h *= 0xC2B2AE35u;
+        h ^= h >> 16;
+        return shardCount > 0 ? (h % shardCount) : (h & 0xFFu);
+    }
+
+    int shardHexWidth(uint32_t shardCount)
+    {
+        int width = 2;
+        uint32_t maxIdx = shardCount > 0 ? shardCount - 1 : 0xFFu;
+        while (maxIdx > 0xFFu)
+        {
+            maxIdx >>= 4;
+            ++width;
+        }
+        return width;
+    }
+
+    QRecursiveMutex &appInfoMutex()
+    {
+        static QRecursiveMutex mutex;
+        return mutex;
+    }
+
     QList<AppInfoVDF *> g_libraries;
 
-    AppInfoVDF *currentLibrary()
+    QDateTime latestDirMtime(const QString &shardedDir, bool *hasShards = nullptr)
     {
-        return g_parsing != nullptr ? g_parsing : AppInfoVDF::instance();
+        const QFileInfo dirInfo{shardedDir};
+        if (!dirInfo.isDir())
+        {
+            if (hasShards != nullptr)
+                *hasShards = false;
+            return {};
+        }
+
+        QDateTime newest = dirInfo.lastModified();
+        const auto entries = QDir{shardedDir}.entryInfoList({"appinfo_*.vdf"_L1}, QDir::Files);
+        if (hasShards != nullptr)
+            *hasShards = !entries.isEmpty();
+        for (const auto &entry : entries)
+        {
+            if (const auto modified = entry.lastModified(); modified > newest)
+                newest = modified;
+        }
+        return newest;
+    }
+
+    void writeAppDump(const QString &dumpDir, AppId_t appId, const QList<AppInfoVDF::SectionData> &sections)
+    {
+        QFile f{dumpDir + QString::number(appId)};
+        if (!f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+            return;
+
+        QTextStream s{&f};
+        for (const auto &section : sections)
+        {
+            s << section.name << '\n';
+            for (const auto &kv : section.keys)
+            {
+                switch (kv.type)
+                {
+                case AppInfoVDF::ValueType::Int32:
+                    s << "\ti32: "_L1 << kv.key << " = "_L1 << kv.intValue;
+                    break;
+                case AppInfoVDF::ValueType::Int64:
+                    s << "\ti64: "_L1 << kv.key << " = "_L1 << kv.intValue;
+                    break;
+                case AppInfoVDF::ValueType::String:
+                    s << "\tstr: "_L1 << kv.key << " = "_L1 << kv.stringValue;
+                    break;
+                }
+                s << '\n';
+            }
+        }
     }
 } // namespace
 
-uint32_t AppInfoVDF::vdf_version = 0x27; // Default to Pre-December 2022
-
-QRecursiveMutex &appInfoVdfMutex()
+QList<AppInfoVDF::SectionData> AppInfoVDF::parseBinaryVdf(
+    const uint8_t *blob, size_t blobSize, bool useStringTable, const char *stringBase, const QList<StringSpan> &strings)
 {
-    static QRecursiveMutex mutex;
-    return mutex;
+    QList<SectionData> finished;
+    if (blob == nullptr || blobSize == 0)
+        return finished;
+
+    const auto *cur = blob;
+    const auto *const end = blob + blobSize;
+    std::vector<SectionData> stack;
+
+    while (cur < end)
+    {
+        const auto op = static_cast<TokenOp>(*cur++);
+        if (op == TokenOp::SectionEnd)
+        {
+            if (!stack.empty())
+            {
+                finished.push_back(std::move(stack.back()));
+                stack.pop_back();
+            }
+            continue;
+        }
+
+        QString name;
+        if (useStringTable)
+        {
+            if (cur + sizeof(uint32_t) > end)
+                return finished;
+            const auto strIdx = readLe<uint32_t>(cur);
+            cur += sizeof(uint32_t);
+            if (strIdx < static_cast<uint32_t>(strings.size()))
+            {
+                const auto &span = strings.at(static_cast<qsizetype>(strIdx));
+                name = QString::fromUtf8(stringBase + span.offset, static_cast<qsizetype>(span.length));
+            }
+            else
+                qCWarning(VDFLog) << "String table index" << strIdx << "out of range (" << strings.size() << ")";
+        }
+        else
+        {
+            const auto *nul = static_cast<const uint8_t *>(std::memchr(cur, '\0', static_cast<size_t>(end - cur)));
+            if (nul == nullptr)
+                return finished;
+            name = QString::fromUtf8(reinterpret_cast<const char *>(cur), static_cast<qsizetype>(nul - cur));
+            cur = nul + 1;
+        }
+
+        switch (op)
+        {
+        case TokenOp::SectionBegin:
+            if (!stack.empty())
+                stack.push_back({stack.back().name + '.'_L1 + name, {}});
+            else
+                stack.push_back({std::move(name), {}});
+            break;
+
+        case TokenOp::String:
+        {
+            const auto *nul = static_cast<const uint8_t *>(std::memchr(cur, '\0', static_cast<size_t>(end - cur)));
+            if (nul == nullptr)
+                return finished;
+            if (!stack.empty())
+            {
+                auto value = QString::fromUtf8(reinterpret_cast<const char *>(cur), static_cast<qsizetype>(nul - cur));
+                stack.back().keys.push_back({std::move(name), ValueType::String, std::move(value), 0});
+            }
+            cur = nul + 1;
+            break;
+        }
+
+        case TokenOp::Int32:
+        {
+            if (cur + sizeof(int32_t) > end)
+                return finished;
+            const auto value = readLe<int32_t>(cur);
+            cur += sizeof(int32_t);
+            if (!stack.empty())
+                stack.back().keys.push_back({std::move(name), ValueType::Int32, {}, value});
+            break;
+        }
+
+        case TokenOp::UInt64:
+        case TokenOp::Int64:
+        {
+            if (cur + sizeof(int64_t) > end)
+                return finished;
+            const auto value = readLe<int64_t>(cur);
+            cur += sizeof(int64_t);
+            if (!stack.empty())
+                stack.back().keys.push_back({std::move(name), ValueType::Int64, {}, value});
+            break;
+        }
+
+        case TokenOp::Float32:
+        case TokenOp::Pointer:
+        case TokenOp::Color:
+            if (cur + sizeof(uint32_t) > end)
+                return finished;
+            cur += sizeof(uint32_t);
+            break;
+
+        case TokenOp::WideString:
+        {
+            bool terminated = false;
+            while (cur + sizeof(uint16_t) <= end)
+            {
+                const auto ch = readLe<uint16_t>(cur);
+                cur += sizeof(uint16_t);
+                if (ch == 0)
+                {
+                    terminated = true;
+                    break;
+                }
+            }
+            if (!terminated)
+                return finished;
+            break;
+        }
+
+        default:
+            qCWarning(VDFLog) << "Unknown VDF token operator:" << static_cast<int>(op);
+            return finished;
+        }
+    }
+
+    return finished;
+}
+
+int64_t AppInfoVDF::KeyValue::asInt() const
+{
+    if (type == ValueType::Int32 || type == ValueType::Int64)
+        return intValue;
+    bool ok = false;
+    const auto parsed = stringValue.toLongLong(&ok);
+    return ok ? parsed : 0;
+}
+
+double AppInfoVDF::KeyValue::asDouble() const
+{
+    if (type == ValueType::Int32 || type == ValueType::Int64)
+        return static_cast<double>(intValue);
+    bool ok = false;
+    const auto parsed = stringValue.toDouble(&ok);
+    return ok ? parsed : 0.0;
 }
 
 AppInfoVDF::AppInfoVDF(const QString &path)
     : m_appInfoPath{path}
 {
-    if (path.isEmpty() || !QFileInfo::exists(m_appInfoPath))
+    if (path.isEmpty())
         return;
+
+    const QFileInfo fi{m_appInfoPath};
+    if (!fi.exists())
+        return;
+
+    if (fi.isDir())
+    {
+        m_isSharded = true;
+        m_fileVersion = Version42;
+        return;
+    }
 
     refresh();
 }
 
+bool AppInfoVDF::isValid() const
+{
+    if (m_isSharded)
+    {
+        bool hasShards = false;
+        latestDirMtime(m_appInfoPath, &hasShards);
+        return hasShards;
+    }
+    return m_singleFileValid;
+}
+
 void AppInfoVDF::refresh()
 {
+    if (m_isSharded)
+        return;
+
     const QFileInfo fi{m_appInfoPath};
     if (!fi.exists() || !fi.isFile())
         return;
     // Same size and mtime means Steam has not replaced the cache since we read it.
-    if (base != nullptr && fi.size() == m_loadedSize && fi.lastModified() == m_loadedMtime)
+    if (m_singleFileValid && fi.size() == m_loadedSize && fi.lastModified() == m_loadedMtime)
         return;
 
     QFile dataFile{m_appInfoPath};
@@ -91,28 +372,9 @@ void AppInfoVDF::refresh()
     if (data.isEmpty())
         return;
 
-    const bool hadCopy = base != nullptr;
-    QByteArray previous = std::move(m_data);
-    const auto *previousBase = base;
-    const auto *previousRoot = root;
-    const auto *previousTable = table;
-    const auto previousStrs = m_strs;
-    const auto previousVersion = m_fileVersion;
-
-    m_data = std::move(data);
-    m_strs.clear();
-    base = nullptr;
-    root = nullptr;
-    table = nullptr;
-    if (!adoptBuffer())
+    const bool hadCopy = m_singleFileValid;
+    if (!adoptSingleFileBuffer(data))
     {
-        m_data = std::move(previous);
-        base = const_cast<Header *>(previousBase);
-        root = const_cast<AppInfo *>(previousRoot);
-        table = const_cast<StringTable *>(previousTable);
-        m_strs = previousStrs;
-        m_fileVersion = previousVersion;
-        vdf_version = m_fileVersion;
         if (hadCopy)
             qCWarning(VDFLog) << "appinfo.vdf changed but could not be parsed; keeping the previous copy:" << m_appInfoPath;
         else
@@ -122,303 +384,387 @@ void AppInfoVDF::refresh()
 
     m_loadedSize = m_data.size();
     m_loadedMtime = fi.lastModified();
-    m_gameIndex.clear();
-    m_gameIndexValid = false;
     if (hadCopy)
         qCInfo(VDFLog) << "Reloaded appinfo" << m_appInfoPath << "version" << m_fileVersion;
 }
 
-bool AppInfoVDF::adoptBuffer()
+bool AppInfoVDF::adoptSingleFileBuffer(const QByteArray &data)
 {
-    if (m_data.size() < static_cast<qsizetype>(sizeof(Header)))
+    const auto dataSize = static_cast<size_t>(data.size());
+    if (dataSize < 8)
         return false;
 
-    base = reinterpret_cast<Header *>(m_data.data());
-    m_fileVersion = (reinterpret_cast<uint8_t *>(&base->version))[0];
-    vdf_version = m_fileVersion;
-    root = &base->head;
-    table = nullptr;
-    m_strs.clear();
-
-    // A string table was added in June of 2024 (0x29)
-    if (m_fileVersion < 0x29)
-        return true;
-
-    if (static_cast<size_t>(m_data.size()) < sizeof(uint64_t))
-        return false;
-    const auto strtable_pos = static_cast<uintptr_t>(*reinterpret_cast<uint64_t *>(root));
-    if (strtable_pos >= static_cast<uintptr_t>(m_data.size()) ||
-        strtable_pos + sizeof(uint32_t) > static_cast<uintptr_t>(m_data.size()))
+    const auto *bytes = reinterpret_cast<const uint8_t *>(data.constData());
+    const uint32_t magic = readLe<uint32_t>(bytes);
+    const uint32_t version = magic & 0xFFu;
+    if ((magic >> 8) != AppInfoMagicPrefix)
         return false;
 
-    root = reinterpret_cast<AppInfo *>(reinterpret_cast<uint64_t *>(root) + 1);
-    table = reinterpret_cast<StringTable *>(&m_data[static_cast<qsizetype>(strtable_pos)]);
-
-    // Valve is using 64-bit offsets, if this file is larger than
-    // 4 GiB SKIF32 is fundamentally inoperable!
-    if (*reinterpret_cast<uint64_t *>(root) > std::numeric_limits<uintptr_t>::max())
+    if (version == Version42)
     {
-        qCritical() << "VDF File is Too Large!";
+        Shard shard;
+        if (!parseShardBuffer(data, shard))
+            return false;
+        m_data = std::move(shard.data);
+        m_strings = std::move(shard.strings);
+        m_legacyApps = std::move(shard.apps);
+        m_fileVersion = Version42;
+        m_singleFileValid = true;
+        return true;
+    }
+
+    if (version < Version39 || version > Version41)
+    {
+        qCWarning(VDFLog) << "appinfo.vdf version:" << version << "(unknown/unsupported)";
         return false;
     }
 
-    if (table->num_strings == 0)
-        return true;
+    size_t appsOffset = 8;
+    size_t appsEnd = dataSize;
+    QList<StringSpan> strings;
 
-    m_strs.reserve(table->num_strings);
-    m_strs.push_back(reinterpret_cast<char *>(table->strings));
-
-    char *str = reinterpret_cast<char *>(table->strings);
-    char *end_tbl = m_data.data() + m_data.size();
-
-    for (uint32_t i = 1; i < table->num_strings; ++i)
+    // A string table was added in June of 2024 (v41 / 0x29).
+    if (version >= Version41)
     {
-        while (str < end_tbl && *str++ != '\0')
-            ;
+        if (dataSize < 16)
+            return false;
+        const uint64_t strTablePos = readLe<uint64_t>(bytes + 8);
+        if (strTablePos < 16 || strTablePos + sizeof(uint32_t) > dataSize)
+            return false;
 
-        if (str > end_tbl)
+        const uint32_t numStrings = readLe<uint32_t>(bytes + strTablePos);
+        const size_t strTableStart = static_cast<size_t>(strTablePos) + sizeof(uint32_t);
+        const size_t strTableBytes = dataSize - strTableStart;
+        if (numStrings > strTableBytes)
+            return false;
+
+        strings.reserve(static_cast<qsizetype>(numStrings));
+        size_t pos = strTableStart;
+        for (uint32_t i = 0; i < numStrings; ++i)
         {
-            qCritical() << "Malformed string table detected!";
+            if (pos >= dataSize)
+            {
+                qCWarning(VDFLog) << "Malformed string table in" << m_appInfoPath;
+                return false;
+            }
+            const auto *nul = static_cast<const uint8_t *>(std::memchr(bytes + pos, '\0', dataSize - pos));
+            if (nul == nullptr)
+            {
+                qCWarning(VDFLog) << "Unterminated string table entry in" << m_appInfoPath;
+                return false;
+            }
+            const auto nulOffset = static_cast<size_t>(nul - bytes);
+            strings.push_back({pos, nulOffset - pos});
+            pos = nulOffset + 1;
+        }
+
+        appsOffset = 16;
+        appsEnd = static_cast<size_t>(strTablePos);
+    }
+
+    // Index every app record once so per-game lookups stay O(1).
+    QHash<AppId_t, BlobSlice> apps;
+    const size_t headerSize = version > Version39 ? AppInfo28HeaderSize : AppInfo27HeaderSize;
+    size_t pos = appsOffset;
+    while (pos + sizeof(uint32_t) <= appsEnd)
+    {
+        const auto appId = readLe<uint32_t>(bytes + pos);
+        if (appId == LastSteamApp)
+            break;
+        if (pos + sizeof(uint32_t) * 2 > appsEnd)
+            break;
+
+        const auto entrySize = readLe<uint32_t>(bytes + pos + sizeof(uint32_t));
+        // `entrySize` counts the bytes after appid and size, so the full record is entrySize + 8 bytes.
+        const uint64_t recordSize = static_cast<uint64_t>(entrySize) + 8;
+        if (recordSize < headerSize || recordSize > headerSize + MaxAppKvBytes || pos + recordSize > appsEnd)
+        {
+            qCWarning(VDFLog) << "Stopped reading appinfo at app" << appId << "in" << m_appInfoPath
+                              << "- that record is truncated or larger than expected. Later apps in this file "
+                                 "are skipped.";
             break;
         }
 
-        m_strs.push_back(str);
+        if (!apps.contains(appId))
+            apps.insert(appId, {pos + headerSize, static_cast<size_t>(recordSize - headerSize)});
+        pos += static_cast<size_t>(recordSize);
     }
+
+    m_data = data;
+    m_strings = std::move(strings);
+    m_legacyApps = std::move(apps);
+    m_fileVersion = version;
+    m_singleFileValid = true;
     return true;
+}
+
+bool AppInfoVDF::parseShardBuffer(const QByteArray &data, Shard &out)
+{
+    const auto dataSize = static_cast<size_t>(data.size());
+    if (dataSize < ShardHeaderSize)
+        return false;
+
+    const auto *bytes = reinterpret_cast<const uint8_t *>(data.constData());
+    const uint32_t magic = readLe<uint32_t>(bytes);
+    if ((magic >> 8) != AppInfoMagicPrefix || (magic & 0xFFu) != Version42)
+        return false;
+
+    // Header layout (44 bytes):
+    // magic (0), universe (4), shard_index (8), shard_count (12), app_count (16),
+    // index_size (20), string_count (24), string_table_size (28), data_size (32),
+    // index_crc (36), header_crc (40).
+    const uint32_t shardCount = readLe<uint32_t>(bytes + 12);
+    const uint32_t appCount = readLe<uint32_t>(bytes + 16);
+    const uint32_t indexSize = readLe<uint32_t>(bytes + 20);
+    const uint32_t stringCount = readLe<uint32_t>(bytes + 24);
+    const uint32_t stringTableSize = readLe<uint32_t>(bytes + 28);
+    const uint32_t payloadSize = readLe<uint32_t>(bytes + 32);
+
+    const uint64_t indexStart = ShardHeaderSize;
+    const uint64_t stringStart = indexStart + indexSize;
+    const uint64_t payloadStart = stringStart + stringTableSize;
+    const uint64_t totalExpected = payloadStart + payloadSize;
+    if (totalExpected > dataSize)
+        return false;
+
+    if (stringCount > stringTableSize)
+        return false;
+    if (static_cast<uint64_t>(appCount) * ShardIndexEntryHeaderSize > indexSize)
+        return false;
+
+    QList<StringSpan> strings;
+    strings.reserve(static_cast<qsizetype>(stringCount));
+    size_t pos = static_cast<size_t>(stringStart);
+    const size_t stringEnd = static_cast<size_t>(payloadStart);
+    for (uint32_t i = 0; i < stringCount; ++i)
+    {
+        if (pos >= stringEnd)
+            return false;
+        const auto *nul = static_cast<const uint8_t *>(std::memchr(bytes + pos, '\0', stringEnd - pos));
+        if (nul == nullptr)
+            return false;
+        const auto nulOffset = static_cast<size_t>(nul - bytes);
+        strings.push_back({pos, nulOffset - pos});
+        pos = nulOffset + 1;
+    }
+
+    QHash<AppId_t, BlobSlice> apps;
+    apps.reserve(static_cast<qsizetype>(appCount));
+    pos = static_cast<size_t>(indexStart);
+    const size_t indexEnd = static_cast<size_t>(stringStart);
+    for (uint32_t i = 0; i < appCount; ++i)
+    {
+        if (pos + ShardIndexEntryHeaderSize > indexEnd)
+            return false;
+        const uint32_t appId = readLe<uint32_t>(bytes + pos);
+        const uint32_t entryOffset = readLe<uint32_t>(bytes + pos + 4);
+        const uint32_t entrySize = readLe<uint32_t>(bytes + pos + 8);
+        const uint32_t summarySize = readLe<uint32_t>(bytes + pos + 12);
+
+        const uint64_t nextPos = static_cast<uint64_t>(pos) + ShardIndexEntryHeaderSize + summarySize;
+        if (nextPos > indexEnd)
+            return false;
+
+        if (entrySize >= BinarySha1Size)
+        {
+            const uint64_t blobOffset = payloadStart + entryOffset + BinarySha1Size;
+            const uint64_t blobSize = entrySize - BinarySha1Size;
+            if (blobSize <= MaxAppKvBytes && blobOffset + blobSize <= totalExpected && !apps.contains(appId))
+                apps.insert(appId, {static_cast<size_t>(blobOffset), static_cast<size_t>(blobSize)});
+        }
+
+        pos = static_cast<size_t>(nextPos);
+    }
+
+    out.data = data;
+    out.shardCount = shardCount > 0 ? shardCount : 256;
+    out.strings = std::move(strings);
+    out.apps = std::move(apps);
+    out.valid = true;
+    return true;
+}
+
+QString AppInfoVDF::shardFilePath(uint32_t shardIdx) const
+{
+    return m_appInfoPath + u"/appinfo_%1.vdf"_s.arg(shardIdx, shardHexWidth(m_shardCount), 16, u'0');
+}
+
+AppInfoVDF::Shard *AppInfoVDF::loadOrRefreshShard(uint32_t shardIdx)
+{
+    auto &shard = m_shards[shardIdx];
+    const auto path = shardFilePath(shardIdx);
+    const QFileInfo fi{path};
+    if (!fi.exists() || !fi.isFile())
+    {
+        shard.valid = false;
+        shard.data.clear();
+        shard.strings.clear();
+        shard.apps.clear();
+        shard.loadedSize = -1;
+        shard.loadedMtime = {};
+        return nullptr;
+    }
+
+    if (shard.valid && shard.path == path && fi.size() == shard.loadedSize && fi.lastModified() == shard.loadedMtime)
+        return &shard;
+
+    QFile file{path};
+    if (!file.open(QIODevice::ReadOnly))
+        return shard.valid ? &shard : nullptr;
+    const QByteArray bytes = file.readAll();
+    if (bytes.isEmpty())
+        return shard.valid ? &shard : nullptr;
+
+    Shard parsed;
+    if (!parseShardBuffer(bytes, parsed))
+    {
+        if (shard.valid)
+            qCWarning(VDFLog) << "appinfo shard changed but could not be parsed; keeping the previous copy:" << path;
+        else
+            qCWarning(VDFLog) << "appinfo shard could not be parsed:" << path;
+        return shard.valid ? &shard : nullptr;
+    }
+
+    parsed.path = path;
+    parsed.loadedSize = bytes.size();
+    parsed.loadedMtime = fi.lastModified();
+    shard = std::move(parsed);
+    return &shard;
+}
+
+std::optional<QList<AppInfoVDF::SectionData>> AppInfoVDF::parseApp(AppId_t appId)
+{
+    QMutexLocker lock{&appInfoMutex()};
+
+    if (m_isSharded)
+    {
+        uint32_t shardIdx = shardIndexForApp(appId, m_shardCount);
+        Shard *shard = loadOrRefreshShard(shardIdx);
+        if (shard != nullptr && shard->shardCount != m_shardCount)
+        {
+            m_shardCount = shard->shardCount;
+            const uint32_t correctedIdx = shardIndexForApp(appId, m_shardCount);
+            if (correctedIdx != shardIdx)
+                shard = loadOrRefreshShard(correctedIdx);
+        }
+        if (shard == nullptr || !shard->valid)
+            return std::nullopt;
+
+        const auto it = shard->apps.constFind(appId);
+        if (it == shard->apps.cend())
+            return std::nullopt;
+
+        const auto *bytes = reinterpret_cast<const uint8_t *>(shard->data.constData());
+        return parseBinaryVdf(bytes + it->offset, it->size, true, shard->data.constData(), shard->strings);
+    }
+
+    if (!m_singleFileValid)
+        return std::nullopt;
+
+    const auto it = m_legacyApps.constFind(appId);
+    if (it == m_legacyApps.cend())
+        return std::nullopt;
+
+    const auto *bytes = reinterpret_cast<const uint8_t *>(m_data.constData());
+    return parseBinaryVdf(bytes + it->offset, it->size, m_fileVersion >= Version41, m_data.constData(), m_strings);
 }
 
 void AppInfoVDF::dumpAppInfo()
 {
-    QMutexLocker lock{&appInfoVdfMutex()};
-    g_parsing = this;
-    vdf_version = m_fileVersion;
+    QMutexLocker lock{&appInfoMutex()};
 
-    qCInfo(VDFLog) << "Dumping app info to"
-                   << QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/appinfo/"_L1;
+    const auto dumpDir = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/appinfo/"_L1;
+    qCInfo(VDFLog) << "Dumping app info to" << dumpDir;
 
-    QDir d{QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/appinfo/"_L1};
+    QDir d{dumpDir};
     if (d.exists())
         d.removeRecursively();
+    QDir{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)}.mkdir("appinfo"_L1);
 
-    AppInfoVDF::AppInfo *info = root;
-    while (info && info->appid != LAST_STEAM_APP)
+    if (m_isSharded)
     {
-        QDir{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)}.mkdir("appinfo"_L1);
-
-        QFile f{QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/appinfo/"_L1 +
-                QString::number(info->appid)};
-        if (f.open(QIODevice::WriteOnly | QIODevice::Truncate))
+        const auto files = QDir{m_appInfoPath}.entryInfoList({"appinfo_*.vdf"_L1}, QDir::Files);
+        for (const auto &fi : files)
         {
-            QTextStream s{&f};
-
-            static AppInfo::Section section;
-            AppInfo::SectionDesc app_desc{};
-
-            section.finished_sections.clear();
-            app_desc.blob = info->getRootSection(&app_desc.size);
-            section.parse(app_desc);
-
-            for (auto &finished_section : section.finished_sections)
+            QFile f{fi.absoluteFilePath()};
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            Shard shard;
+            if (!parseShardBuffer(f.readAll(), shard))
+                continue;
+            const auto *bytes = reinterpret_cast<const uint8_t *>(shard.data.constData());
+            for (auto it = shard.apps.cbegin(); it != shard.apps.cend(); ++it)
             {
-                s << finished_section.name << '\n';
-                for (const auto &[key, value] : std::as_const(finished_section.keys))
-                {
-                    switch (value.first)
-                    {
-                    case AppInfo::Section::Int32:
-                        s << "\ti32: "_L1 << key << " = "_L1 << *static_cast<int32_t *>(value.second);
-                        break;
-                    case AppInfo::Section::Int64:
-                        s << "\ti64: "_L1 << key << " = "_L1 << *static_cast<int64_t *>(value.second);
-                        break;
-                    case AppInfo::Section::String:
-                        s << "\tstr: "_L1 << key << " = "_L1 << static_cast<const char *>(value.second);
-                        break;
-                    default:
-                        break;
-                    }
-                    s << '\n';
-                }
+                const auto sections =
+                    parseBinaryVdf(bytes + it->offset, it->size, true, shard.data.constData(), shard.strings);
+                writeAppDump(dumpDir, it.key(), sections);
             }
         }
-
-        info = info->getNextApp();
+        return;
     }
-}
 
-void AppInfoVDF::AppInfo::Section::parse(SectionDesc &desc)
-{
-    if (desc.blob == nullptr || desc.size == 0)
+    if (!m_singleFileValid)
         return;
 
-    // Stay inside this app's blob. A missing NUL or an unknown token used to keep reading, and a
-    // static flag then made every later app skip parsing for the rest of the process.
-    const auto *const end = static_cast<const uint8_t *>(desc.blob) + desc.size;
-    auto *cur = static_cast<uint8_t *>(desc.blob);
-    std::vector<SectionData> raw_sections;
-
-    while (cur < end)
+    const auto *bytes = reinterpret_cast<const uint8_t *>(m_data.constData());
+    const bool useStringTable = m_fileVersion >= Version41;
+    for (auto it = m_legacyApps.cbegin(); it != m_legacyApps.cend(); ++it)
     {
-        const auto op = static_cast<_TokenOp>(*cur);
-        const char *name = reinterpret_cast<const char *>(cur + 1);
-        if (op != SectionEnd)
-        {
-            // String Table Lookup (June 2024+)
-            if (currentLibrary()->vdf_version >= 0x29)
-            {
-                if (cur + 5 > end || currentLibrary()->table == nullptr)
-                    return;
-                name = reinterpret_cast<char *>(currentLibrary()->table->strings);
-
-                const auto str_idx = *reinterpret_cast<uint32_t *>(cur + 1);
-
-#ifdef DEBUG
-                qCDebug(VDFLog) << "String Table Index:  " << str_idx << ", op=" << op;
-#endif
-
-                if (str_idx < currentLibrary()->m_strs.size())
-                {
-                    name = currentLibrary()->m_strs[static_cast<qsizetype>(str_idx)];
-#ifdef DEBUG
-                    qCDebug(VDFLog) << "String=" << name;
-#endif
-                }
-                else
-                    qCritical() << "String Table Index (" << str_idx << ") Out-of-Range!";
-
-                cur += 4;
-            }
-            // Legacy: null-terminated name is serialized inline after token type.
-            // SectionEnd has no name.
-            else
-            {
-                if (cur + 1 >= end)
-                    return;
-                ++cur;
-                while (cur < end && *cur != '\0')
-                    ++cur;
-                if (cur >= end)
-                    return;
-            }
-        }
-
-        if (op == SectionBegin)
-        {
-            if (!raw_sections.empty())
-                raw_sections.push_back({raw_sections.back().name + '.' + name, {cur, 0}});
-            else
-                raw_sections.push_back({name, {cur, 0}});
-        }
-        else if (op == SectionEnd)
-        {
-            if (!raw_sections.empty())
-            {
-                raw_sections.back().desc.size = static_cast<size_t>(
-                    reinterpret_cast<uintptr_t>(cur) - reinterpret_cast<uintptr_t>(raw_sections.back().desc.blob));
-                finished_sections.push_back(raw_sections.back());
-                raw_sections.pop_back();
-            }
-        }
-        else
-        {
-            if (cur + 1 >= end)
-                return;
-            ++cur;
-
-            auto width = size_t{0};
-            switch (op)
-            {
-            case String:
-                if (!raw_sections.empty())
-                    raw_sections.back().keys.push_back({name, {String, cur}});
-                while (cur < end && *cur != '\0')
-                    ++cur;
-                if (cur >= end)
-                    return;
-                break;
-
-            case Int32:
-                width = sizeof(int32_t);
-                break;
-            case Int64:
-                width = sizeof(int64_t);
-                break;
-
-            default:
-                qWarning() << "Unknown VDF Token Operator: " << static_cast<int>(op);
-                return;
-            }
-
-            if (op == Int32 || op == Int64)
-            {
-                if (cur + width > end)
-                    return;
-                if (!raw_sections.empty())
-                    raw_sections.back().keys.push_back({name, {op, cur}});
-                cur += width - 1;
-            }
-        }
-
-        if (cur >= end)
-            return;
-        ++cur;
+        const auto sections = parseBinaryVdf(bytes + it->offset, it->size, useStringTable, m_data.constData(), m_strings);
+        writeAppDump(dumpDir, it.key(), sections);
     }
 }
 
-void *AppInfoVDF::AppInfo::getRootSection(size_t *pSize)
+QDateTime AppInfoVDF::latestModified(const QString &steamRoot)
 {
-    const size_t vdf_header_size = (vdf_version > 0x27 ? sizeof(AppInfo) : sizeof(AppInfo27));
+    if (steamRoot.isEmpty())
+        return {};
 
-    static bool runOnce = true;
-    if (runOnce)
-    {
-        runOnce = false;
+    QDateTime newest;
+    const QFileInfo legacy{steamRoot + "/appcache/appinfo.vdf"_L1};
+    if (legacy.isFile())
+        newest = legacy.lastModified();
 
-        switch (vdf_version)
-        {
-        case 0x29: // v41
-            qCDebug(VDFLog) << "appinfo.vdf version: " << vdf_version << " (June 2024)";
-            break;
-        case 0x28: // v40
-            qCDebug(VDFLog) << "appinfo.vdf version: " << vdf_version << " (December 2022)";
-            break;
-        case 0x27: // v39
-            qCDebug(VDFLog) << "appinfo.vdf version: " << vdf_version << " (pre-December 2022)";
-            break;
-        default:
-            qWarning() << "appinfo.vdf version: " << vdf_version << " (unknown/unsupported)";
-        }
-    }
+    bool hasShards = false;
+    const auto shardedMtime = latestDirMtime(steamRoot + "/appcache/appinfo"_L1, &hasShards);
+    if (hasShards && shardedMtime > newest)
+        newest = shardedMtime;
 
-    // `size` counts the bytes after the appid and size fields, so the record is size + 8 bytes from appid.
-    // Subtracting an unsigned header larger than that used to wrap and parse until the process fell over.
-    size_t kv_size = 0;
-    if (static_cast<size_t>(size) + 8 >= vdf_header_size)
-        kv_size = static_cast<size_t>(size) + 8 - vdf_header_size;
-    if (kv_size > MaxAppKvBytes)
-        kv_size = 0;
-
-    if (pSize != nullptr)
-        *pSize = kv_size;
-
-    return reinterpret_cast<uint8_t *>(&appid) + vdf_header_size;
+    return newest;
 }
 
-AppInfoVDF::AppInfo *AppInfoVDF::AppInfo::getNextApp(void)
+AppInfoVDF *AppInfoVDF::loadForSteamRoot(const QString &steamRoot)
 {
-    const size_t header = vdf_version > 0x27 ? sizeof(AppInfo) : sizeof(AppInfo27);
-    const auto record = static_cast<size_t>(size) + 8;
-    // A zero-length step here loops on the same app forever.
-    if (record < header || record > header + MaxAppKvBytes)
+    if (steamRoot.isEmpty())
         return nullptr;
 
-    auto *pNext = reinterpret_cast<AppInfo *>(reinterpret_cast<uint8_t *>(&appid) + record);
-    return pNext->appid == LAST_STEAM_APP ? nullptr : pNext;
+    const auto legacyPath = steamRoot + "/appcache/appinfo.vdf"_L1;
+    const auto shardedPath = steamRoot + "/appcache/appinfo"_L1;
+
+    const QFileInfo legacyInfo{legacyPath};
+    const bool hasLegacy = legacyInfo.isFile();
+
+    bool hasSharded = false;
+    const auto shardedMtime = latestDirMtime(shardedPath, &hasSharded);
+
+    if (hasSharded && hasLegacy)
+    {
+        // Both can coexist when switching between Steam Beta and Stable; prefer whichever Steam wrote last.
+        const bool preferSharded = shardedMtime >= legacyInfo.lastModified();
+        if (auto *primary = load(preferSharded ? shardedPath : legacyPath))
+            return primary;
+        return load(preferSharded ? legacyPath : shardedPath);
+    }
+    if (hasSharded)
+        return load(shardedPath);
+    if (hasLegacy)
+        return load(legacyPath);
+    return nullptr;
 }
 
 AppInfoVDF *AppInfoVDF::load(const QString &path)
 {
-    QMutexLocker lock{&appInfoVdfMutex()};
+    QMutexLocker lock{&appInfoMutex()};
     if (path.isEmpty() || !QFileInfo::exists(path))
         return nullptr;
 
@@ -431,74 +777,33 @@ AppInfoVDF *AppInfoVDF::load(const QString &path)
         if (library->m_appInfoPath == canonical)
         {
             library->refresh();
-            return library->base != nullptr ? library : nullptr;
+            return library->isValid() ? library : nullptr;
         }
     }
 
     auto *library = new AppInfoVDF{canonical};
-    if (library->base == nullptr)
+    if (!library->isValid())
     {
         delete library;
         return nullptr;
     }
 
     g_libraries.push_back(library);
-    qCInfo(VDFLog) << "Loaded appinfo" << canonical << "version" << library->m_fileVersion;
+    if (library->m_isSharded)
+        qCInfo(VDFLog) << "Loaded sharded appinfo" << canonical << "version" << library->m_fileVersion;
+    else
+        qCInfo(VDFLog) << "Loaded appinfo" << canonical << "version" << library->m_fileVersion;
     return library;
 }
 
 AppInfoVDF *AppInfoVDF::instance()
 {
     if (const auto rootPath = Steam::instance()->storeRoot(); !rootPath.isEmpty())
-        if (auto *library = load(rootPath + "/appcache/appinfo.vdf"_L1))
+        if (auto *library = loadForSteamRoot(rootPath))
             return library;
     if (!g_libraries.isEmpty())
         return g_libraries.constFirst();
 
     static auto *empty = new AppInfoVDF{QString{}};
     return empty;
-}
-
-AppInfoVDF::AppInfo *AppInfoVDF::game(int steamId)
-{
-    QMutexLocker lock{&appInfoVdfMutex()};
-
-    // The file holds every app Steam knows about, so a linear walk per installed game made scans
-    // quadratic. Index this library once and look the id up instead. Other installs have their own
-    // appinfo.vdf; searching those first applied the wrong launch entries to a Flatpak copy.
-    if (!m_gameIndexValid)
-    {
-        m_gameIndex.clear();
-        const auto *const fileBegin = m_data.constData();
-        const auto *const fileEnd = fileBegin + m_data.size();
-        const size_t header = m_fileVersion > 0x27 ? sizeof(AppInfo) : sizeof(AppInfo27);
-        for (auto *info = root;;)
-        {
-            const auto *at = reinterpret_cast<const char *>(info);
-            if (at < fileBegin || at + sizeof(uint32_t) * 2 > fileEnd)
-                break;
-            if (info->appid == LAST_STEAM_APP)
-                break;
-
-            const auto record = static_cast<size_t>(info->size) + 8;
-            if (record < header || record > header + MaxAppKvBytes || at + record > fileEnd)
-            {
-                qCWarning(VDFLog) << "Stopped reading appinfo at app" << info->appid << "in" << m_appInfoPath
-                                  << "- that record is truncated or larger than expected. Later apps in this file "
-                                     "are skipped.";
-                break;
-            }
-            if (!m_gameIndex.contains(info->appid))
-                m_gameIndex.insert(info->appid, info);
-            info = reinterpret_cast<AppInfo *>(const_cast<char *>(at + record));
-        }
-        m_gameIndexValid = true;
-    }
-    if (auto *info = m_gameIndex.value(static_cast<AppId_t>(steamId), nullptr))
-    {
-        g_parsing = this;
-        vdf_version = m_fileVersion;
-        return info;
-    }
-    return nullptr;
 }
