@@ -32,6 +32,7 @@ public:
         Epic,
         GOG,
         Amazon,
+        Sideload,
     };
 
     HeroicGame(SubStore store,
@@ -43,6 +44,10 @@ public:
     {
         m_flatpakAppId = flatpakAppId;
         const auto toHost = [flatpakAppId](const QString &path) { return Flatpak::hostPath(flatpakAppId, path); };
+        const auto resolveExe = [this, &toHost](const QString &exe) {
+            return QFileInfo{exe}.isAbsolute() ? toHost(exe) : resolveWindowsPath(m_installDir, exe);
+        };
+        Platform defaultPlatform = Platform::Windows;
 
         if (store == SubStore::Epic)
         {
@@ -62,6 +67,7 @@ public:
                 lo.platform = Platform::Windows;
             else if (platform == "Mac"_L1)
                 lo.platform = Platform::MacOS;
+            defaultPlatform = lo.platform;
 
             m_executables[m_executables.size()] = lo;
 
@@ -89,35 +95,65 @@ public:
             m_name = json["title"_L1].toString();
 
             Platform platform = Platform::Windows;
-            if (const auto p = json["platform"].toString(); p == "osx"_L1)
+            if (const auto p = json["platform"].toString().toLower(); p == "osx"_L1)
                 platform = Platform::MacOS;
             else if (p == "linux"_L1)
                 platform = Platform::Linux;
+            defaultPlatform = platform;
 
-            auto infoPath = "%1/goggame-%2.info"_L1.arg(m_installDir, m_id);
-            if (!QFileInfo::exists(infoPath))
-            {
-                const auto matches = QDir{m_installDir}.entryList({"goggame-*.info"_L1}, QDir::Files);
-                if (!matches.isEmpty())
-                    infoPath = m_installDir + '/'_L1 + matches.constFirst();
-            }
+            const auto loadGogInfo = [&](const QString &infoPath) {
+                QFile gogGameInfo{infoPath};
+                if (!gogGameInfo.open(QIODevice::ReadOnly))
+                    return false;
 
-            if (QFile gogGameInfo{infoPath}; gogGameInfo.open(QIODevice::ReadOnly))
-            {
                 const auto info = QJsonDocument::fromJson(gogGameInfo.readAll()).object();
-                if (const auto name = info["name"_L1].toString(); !name.isEmpty())
-                    m_name = name;
-
+                bool added = false;
                 for (const auto &entry : info["playTasks"_L1].toArray())
                 {
                     const auto path = entry["path"_L1].toString();
                     if (path.isEmpty())
                         continue;
 
+                    auto exePath = resolveExe(path);
+                    if (!QFileInfo::exists(exePath))
+                    {
+                        if (const auto workingDir = entry["workingDir"_L1].toString(); !workingDir.isEmpty())
+                        {
+                            const auto inWorkingDir = resolveWindowsPath(resolveWindowsPath(m_installDir, workingDir), path);
+                            if (QFileInfo::exists(inWorkingDir))
+                                exePath = inWorkingDir;
+                        }
+                    }
+
                     LaunchOption lo;
-                    lo.executable = resolveWindowsPath(m_installDir, path);
+                    lo.executable = exePath;
                     lo.platform = platform;
                     m_executables[m_executables.size()] = lo;
+                    added = true;
+                }
+
+                if (added || m_name.isEmpty())
+                {
+                    if (const auto name = info["name"_L1].toString(); !name.isEmpty())
+                        m_name = name;
+                }
+                return added;
+            };
+
+            const auto primaryInfo = platform == Platform::MacOS ?
+                                         "%1/Contents/Resources/goggame-%2.info"_L1.arg(m_installDir, m_id) :
+                                         "%1/goggame-%2.info"_L1.arg(m_installDir, m_id);
+            if (!loadGogInfo(primaryInfo))
+            {
+                // DLC .info files have no playTasks, so keep checking until one yields an executable.
+                const auto matches = QDir{m_installDir}.entryList({"goggame-*.info"_L1}, QDir::Files);
+                for (const auto &match : matches)
+                {
+                    const auto candidate = m_installDir + '/'_L1 + match;
+                    if (candidate == primaryInfo)
+                        continue;
+                    if (loadGogInfo(candidate))
+                        break;
                 }
             }
 
@@ -126,11 +162,27 @@ public:
                 if (const auto exe = json["executable"_L1].toString(); !exe.isEmpty())
                 {
                     LaunchOption lo;
-                    lo.executable = resolveWindowsPath(m_installDir, exe);
+                    lo.executable = resolveExe(exe);
                     lo.platform = platform;
                     m_executables[m_executables.size()] = lo;
                 }
             }
+
+            // Linux-native GOG installs have no goggame-*.info and Heroic leaves executable empty;
+            // gogdl launches start.sh directly.
+            if (m_executables.isEmpty() && platform == Platform::Linux)
+            {
+                if (const auto startSh = m_installDir + "/start.sh"_L1; QFileInfo::exists(startSh))
+                {
+                    LaunchOption lo;
+                    lo.executable = startSh;
+                    lo.platform = Platform::Linux;
+                    m_executables[m_executables.size()] = lo;
+                }
+            }
+
+            if (m_executables.isEmpty())
+                qCDebug(HeroicLog) << "No GOG launch executable found in metadata for" << m_id << "under" << m_installDir;
 
             if (QFile storeCacheFile{heroicRoot + "/store_cache/gog_api_info.json"};
                 storeCacheFile.open(QIODevice::ReadOnly))
@@ -152,6 +204,14 @@ public:
                 if (m_name.isEmpty())
                     m_name = storeCache["game"_L1]["title"_L1].toString();
             }
+
+            if (m_name.isEmpty())
+            {
+                if (QFile gameinfo{m_installDir + "/gameinfo"_L1}; gameinfo.open(QIODevice::ReadOnly | QIODevice::Text))
+                    m_name = QString::fromUtf8(gameinfo.readLine()).trimmed();
+            }
+            if (m_name.isEmpty() && !m_installDir.isEmpty())
+                m_name = QFileInfo{m_installDir}.fileName();
         }
         else if (store == SubStore::Amazon)
         {
@@ -185,6 +245,61 @@ public:
                 m_executables[0] = lo;
             }
         }
+        else if (store == SubStore::Sideload)
+        {
+            m_id = json["app_name"_L1].toString();
+            m_name = json["title"_L1].toString();
+            m_type = AppType::Game;
+
+            const auto installObj = json["install"_L1].toObject();
+            Platform platform = Platform::Windows;
+            if (const auto p = installObj["platform"_L1].toString().toLower(); p == "linux"_L1)
+                platform = Platform::Linux;
+            else if (p == "mac"_L1 || p == "osx"_L1)
+                platform = Platform::MacOS;
+            defaultPlatform = platform;
+
+            const auto rawExe = installObj["executable"_L1].toString();
+            const auto exe = rawExe.isEmpty() ? QString{} : toHost(rawExe);
+            if (!exe.isEmpty())
+            {
+                LaunchOption lo;
+                lo.executable = exe;
+                lo.platform = platform;
+                m_executables[m_executables.size()] = lo;
+            }
+
+            const auto rawFolder = json["folder_name"_L1].toString();
+            m_installDir =
+                !rawFolder.isEmpty() ? toHost(rawFolder) : (!exe.isEmpty() ? QFileInfo{exe}.absolutePath() : QString{});
+
+            // Heroic sets folder_name to dirname(executable) for sideloaded apps. If the user pointed it at an
+            // Unreal Shipping binary under <Root>/<Project>/Binaries/Win{64,32}, walk up to <Root> so engine
+            // and layout detection can see Engine/Binaries.
+            if (QDir dir{m_installDir}; (dir.dirName().compare("Win64"_L1, Qt::CaseInsensitive) == 0 ||
+                                         dir.dirName().compare("Win32"_L1, Qt::CaseInsensitive) == 0) &&
+                                        dir.cdUp() && dir.dirName().compare("Binaries"_L1, Qt::CaseInsensitive) == 0 &&
+                                        dir.cdUp() && dir.cdUp() && QFileInfo{dir.filePath("Engine/Binaries"_L1)}.isDir())
+                m_installDir = dir.absolutePath();
+
+            const auto toImageSource = [&toHost](const QString &art) -> QString {
+                if (art.isEmpty())
+                    return {};
+                if (art.startsWith("http://"_L1) || art.startsWith("https://"_L1))
+                    return "image://heroic-image/"_L1 + art;
+                if (art.startsWith("file://"_L1))
+                    return art;
+                const auto host = toHost(art);
+                if (QFileInfo::exists(host))
+                    return "file://"_L1 + host;
+                return {};
+            };
+
+            const auto square = toImageSource(json["art_square"_L1].toString());
+            const auto cover = toImageSource(json["art_cover"_L1].toString());
+            m_cardImage = !square.isEmpty() ? square : cover;
+            m_heroImage = !cover.isEmpty() ? cover : square;
+        }
 
         // Kinda weird to have this here, but it doesn't work well anywhere else
         qCDebug(HeroicLog) << "Creating game:" << m_id;
@@ -193,6 +308,19 @@ public:
         if (QFile gamesConfig{heroicRoot + "/GamesConfig/%1.json"_L1.arg(m_id)}; gamesConfig.open(QIODevice::ReadOnly))
         {
             const auto installationInfo = QJsonDocument::fromJson(gamesConfig.readAll())[m_id];
+
+            if (m_executables.isEmpty())
+            {
+                if (const auto targetExe = installationInfo["targetExe"_L1].toString(); !targetExe.isEmpty())
+                {
+                    LaunchOption lo;
+                    lo.executable = resolveExe(targetExe);
+                    lo.platform = defaultPlatform;
+                    m_executables[m_executables.size()] = lo;
+                    if (m_installDir.isEmpty())
+                        m_installDir = QFileInfo{lo.executable}.absolutePath();
+                }
+            }
 
             const auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
             auto sandboxBinary = installationInfo["wineVersion"_L1]["bin"_L1].toString();
@@ -374,11 +502,15 @@ bool Heroic::readLibrary(QList<Game *> &games)
                 ++install.count;
             }
             else
+            {
+                qCWarning(HeroicLog) << "Skipping Heroic game with no launch executable:" << game->id() << game->name()
+                                     << "installDir:" << game->installDir();
                 delete game;
+            }
         };
 
-        // Epic, then GOG, then Amazon. The Amazon library cache is per install and has to be
-        // loaded before that install's games are constructed.
+        // Epic, GOG, Amazon, then sideloaded apps. The Amazon library cache is per install and has
+        // to be loaded before that install's games are constructed.
         if (QFile epicInstalled{root + "/legendaryConfig/legendary/installed.json"_L1};
             epicInstalled.open(QIODevice::ReadOnly))
         {
@@ -406,6 +538,24 @@ bool Heroic::readLibrary(QList<Game *> &games)
                 const auto amazonJson = QJsonDocument::fromJson(amazonInstalled.readAll()).array();
                 for (const auto &game : amazonJson)
                     add(new HeroicGame{HeroicGame::SubStore::Amazon, game.toObject(), root, install.flatpakAppId, nullptr});
+            }
+        }
+
+        if (QFile sideloadLibrary{root + "/sideload_apps/library.json"_L1}; sideloadLibrary.open(QIODevice::ReadOnly))
+        {
+            qCDebug(HeroicLog) << "Found sideloaded apps:" << sideloadLibrary.fileName();
+            const auto sideloadJson = QJsonDocument::fromJson(sideloadLibrary.readAll()).object();
+            for (const auto &entry : sideloadJson["games"_L1].toArray())
+            {
+                const auto obj = entry.toObject();
+                if (!obj["is_installed"_L1].toBool(true))
+                    continue;
+                const auto installObj = obj["install"_L1].toObject();
+                if (installObj["platform"_L1].toString().compare("Browser"_L1, Qt::CaseInsensitive) == 0)
+                    continue;
+                if (!obj["browserUrl"_L1].toString().isEmpty() && installObj["executable"_L1].toString().isEmpty())
+                    continue;
+                add(new HeroicGame{HeroicGame::SubStore::Sideload, obj, root, install.flatpakAppId, nullptr});
             }
         }
     }
