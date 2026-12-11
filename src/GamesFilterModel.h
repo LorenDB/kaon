@@ -100,7 +100,8 @@ signals:
     void scanningChanged();
     void libraryRevisionChanged();
     void filterRevisionChanged();
-    // Emitted whenever games() would return something different
+    // Emitted whenever games() would return something different. Once per burst, from the event loop: one filter
+    // change arrives as many separate row insertions and removals.
     void gamesChanged();
 
     void sortTypeChanged(GamesFilterModel::SortType sortType);
@@ -115,12 +116,14 @@ private:
     ~GamesFilterModel() = default;
 
     void updateScanning();
+    void scheduleGamesChanged();
     void saveFilters() const;
     void applyDefaultFilters();
 
     QConcatenateTablesProxyModel *m_models;
     QList<Store *> m_stores;
     bool m_scanning = false;
+    bool m_gamesChangedPending = false;
     int m_filterRevision = 0;
     int m_libraryRevision = 0;
 

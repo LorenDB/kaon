@@ -133,7 +133,7 @@ ApplicationWindow {
 
     Connections {
         function onGamesChanged() {
-            root.gameCount = GamesFilterModel.games().length;
+            root.gameCount = GamesFilterModel.rowCount();
         }
 
         target: GamesFilterModel
