@@ -1,6 +1,7 @@
 #include "GamesFilterModel.h"
 
 #include <QSettings>
+#include <QTimer>
 
 #include "Aptabase.h"
 #include "GameStatus.h"
@@ -50,11 +51,26 @@ GamesFilterModel::GamesFilterModel(QObject *parent)
     setDynamicSortFilter(true);
     sort(0);
 
-    connect(this, &QAbstractItemModel::rowsInserted, this, &GamesFilterModel::gamesChanged);
-    connect(this, &QAbstractItemModel::rowsRemoved, this, &GamesFilterModel::gamesChanged);
-    connect(this, &QAbstractItemModel::rowsMoved, this, &GamesFilterModel::gamesChanged);
-    connect(this, &QAbstractItemModel::modelReset, this, &GamesFilterModel::gamesChanged);
-    connect(this, &QAbstractItemModel::layoutChanged, this, &GamesFilterModel::gamesChanged);
+    // A filter change reaches us as one rowsRemoved or rowsInserted per contiguous run of rows: hundreds for a
+    // single search keystroke in a big library. Every gamesChanged regroups and rebuilds the whole library page.
+    connect(this, &QAbstractItemModel::rowsInserted, this, &GamesFilterModel::scheduleGamesChanged);
+    connect(this, &QAbstractItemModel::rowsRemoved, this, &GamesFilterModel::scheduleGamesChanged);
+    connect(this, &QAbstractItemModel::rowsMoved, this, &GamesFilterModel::scheduleGamesChanged);
+    connect(this, &QAbstractItemModel::modelReset, this, &GamesFilterModel::scheduleGamesChanged);
+    connect(this, &QAbstractItemModel::layoutChanged, this, &GamesFilterModel::scheduleGamesChanged);
+}
+
+void GamesFilterModel::scheduleGamesChanged()
+{
+    if (m_gamesChangedPending)
+        return;
+
+    // Coalesce the burst into one notification. A rescan's replaced games are deleted later than this runs.
+    m_gamesChangedPending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_gamesChangedPending = false;
+        emit gamesChanged();
+    });
 }
 
 GamesFilterModel *GamesFilterModel::instance()
