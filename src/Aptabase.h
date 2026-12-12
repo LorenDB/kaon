@@ -4,6 +4,8 @@
 #include <QObject>
 #include <QQmlEngine>
 
+class QNetworkAccessManager;
+
 class Aptabase : public QObject
 {
     Q_OBJECT
@@ -34,4 +36,5 @@ private:
     QString m_key;
     QString m_sessionId;
     bool m_enabled{true};
+    QNetworkAccessManager *m_net{nullptr};
 };

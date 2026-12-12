@@ -72,13 +72,13 @@ void logToFile(QtMsgType type, const QMessageLogContext &context, const QString 
             QDir{}.mkpath(QFileInfo{path}.absolutePath());
         if (logFile.isOpen() || logFile.open(QIODevice::WriteOnly))
         {
-            logFile.write(message.toLatin1() + '\n');
+            logFile.write(message.toUtf8() + '\n');
             logFile.flush();
         }
         else
         {
             static bool hasWarned = false;
-            if (!hasWarned)
+            if (!hasWarned && ORIGINAL_HANDLER)
                 ORIGINAL_HANDLER(QtMsgType::QtCriticalMsg, {}, "Failed to open the log file!"_L1);
             hasWarned = true;
         }
@@ -90,13 +90,12 @@ void logToFile(QtMsgType type, const QMessageLogContext &context, const QString 
 
 int main(int argc, char *argv[])
 {
-    ORIGINAL_HANDLER = qInstallMessageHandler(logToFile);
-    qSetMessagePattern("[%{time}] [%{category}] %{type}: %{message}"_L1);
-
     QCoreApplication::setApplicationName("Kaon"_L1);
     QCoreApplication::setApplicationVersion(KAON_APP_VERSION);
     QCoreApplication::setOrganizationName("LorenDB"_L1);
     QCoreApplication::setOrganizationDomain("lorendb.dev"_L1);
+    ORIGINAL_HANDLER = qInstallMessageHandler(logToFile);
+    qSetMessagePattern("[%{time}] [%{category}] %{type}: %{message}"_L1);
     QApplication app(argc, argv);
 
     // These needs to exist
@@ -186,5 +185,8 @@ int main(int argc, char *argv[])
     engine.loadFromModule("dev.lorendb.kaon"_L1, "Main"_L1);
 
     app.setWindowIcon(QIcon::fromTheme("kaon"_L1, QIcon{":/qt/qml/dev/lorendb/kaon/qml/icons/kaon.svg"_L1}));
-    return app.exec();
+    const int exitCode = app.exec();
+    // Uninstall before static teardown so post-main Qt logs cannot touch logToFile's destroyed statics.
+    qInstallMessageHandler(ORIGINAL_HANDLER);
+    return exitCode;
 }

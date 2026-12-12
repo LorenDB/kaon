@@ -10,10 +10,13 @@
 #include <QRandomGenerator64>
 #include <QSettings>
 #include <QThread>
+#include <QTimer>
 
 Aptabase::Aptabase()
-    : QObject{nullptr}
+    : QObject{nullptr},
+      m_net{new QNetworkAccessManager{this}}
 {
+    m_net->setAutoDeleteReplies(true);
     m_sessionId = QString::number(QDateTime::currentDateTime().currentSecsSinceEpoch()) +
                   QString::number(QRandomGenerator64::global()->generate64());
 
@@ -61,13 +64,11 @@ void Aptabase::track(const QString &event, const QJsonObject &properties, bool b
         return;
     }
 
-    if (!m_enabled)
+    if (!m_enabled || m_host.isEmpty() || m_key.isEmpty())
         return;
 
-    static QNetworkAccessManager net;
-    net.setAutoDeleteReplies(true);
-
     QNetworkRequest req{"https://%1/api/v0/events"_L1.arg(m_host)};
+    req.setTransferTimeout(blocking ? 2000 : 10000);
     req.setHeader(QNetworkRequest::ContentTypeHeader, "application/json"_L1);
     req.setRawHeader("App-Key"_ba, m_key.toLatin1());
 
@@ -90,18 +91,24 @@ void Aptabase::track(const QString &event, const QJsonObject &properties, bool b
 #else
     systemProperties["isDebug"_L1] = false;
 #endif
-    systemProperties["appVersion"_L1] = qApp->applicationVersion();
-    systemProperties["sdkVersion"_L1] = "aptabase-kaon@%1"_L1.arg(qApp->applicationVersion());
+    const auto appVersion = qApp ? qApp->applicationVersion() : QString{};
+    systemProperties["appVersion"_L1] = appVersion;
+    systemProperties["sdkVersion"_L1] = "aptabase-kaon@%1"_L1.arg(appVersion);
 
     body["systemProps"_L1] = systemProperties;
     body["props"_L1] = properties;
 
-    auto rep = net.post(req, QJsonDocument{QJsonArray{body}}.toJson(QJsonDocument::Compact));
+    auto rep = m_net->post(req, QJsonDocument{QJsonArray{body}}.toJson(QJsonDocument::Compact));
 
-    if (blocking)
+    if (blocking && !rep->isFinished())
     {
         QEventLoop loop;
+        QTimer timeout;
+        timeout.setSingleShot(true);
         connect(rep, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        connect(&timeout, &QTimer::timeout, &loop, &QEventLoop::quit);
+        connect(&timeout, &QTimer::timeout, rep, &QNetworkReply::abort);
+        timeout.start(2000);
         loop.exec();
     }
 }
