@@ -90,7 +90,7 @@ Item {
         }
 
         const key = cols + "|" + rows.map(r => r.kind === "header" ? r.group + r.count + r.found : r.games.map(g => g.store
-                                                                                                                    + ":" + g.id).join(
+                                                                                                                    + ":" + g.settingsId).join(
                                                                          ",")).join("|");
         if (key === rowsKey)
             return;

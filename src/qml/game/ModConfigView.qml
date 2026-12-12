@@ -20,6 +20,7 @@ Item {
 
     // The page is created when it opens. Land at the top after focus has had a chance to shove the scroll.
     Component.onCompleted: Qt.callLater(() => flick.contentY = 0)
+    onDocChanged: Qt.callLater(() => flick.contentY = 0)
 
     Flickable {
         id: flick
@@ -161,7 +162,8 @@ Item {
                             checked: row.value === "true"
                             visible: row.kind === "bool"
 
-                            onToggled: view.doc.setField(row.index, row.value === "true" ? "false" : "true")
+                            onToggled: if (view.doc)
+                                           view.doc.setField(row.index, row.value === "true" ? "false" : "true")
                         }
 
                         Column {
@@ -179,7 +181,10 @@ Item {
                                 visible: row.kind === "choice"
                                 width: parent.width
 
-                                onPicked: key => view.doc.setField(row.index, key)
+                                onPicked: key => {
+                                    if (view.doc)
+                                        view.doc.setField(row.index, key);
+                                }
                             }
 
                             EyeOrder {
@@ -188,7 +193,10 @@ Item {
                                 visible: row.kind === "text" && row.choices.length > 0
                                 width: parent.width
 
-                                onEdited: text => view.doc.setField(row.index, text)
+                                onEdited: text => {
+                                    if (view.doc)
+                                        view.doc.setField(row.index, text);
+                                }
                             }
 
                             KeyCombo {
@@ -197,7 +205,10 @@ Item {
                                 visible: row.kind === "keys"
                                 width: parent.width
 
-                                onEdited: combo => view.doc.setField(row.index, combo)
+                                onEdited: combo => {
+                                    if (view.doc)
+                                        view.doc.setField(row.index, combo);
+                                }
                             }
 
                             AutoNumberField {
@@ -210,7 +221,10 @@ Item {
                                 visible: row.kind === "autoNumber"
                                 width: parent.width
 
-                                onEdited: next => view.doc.setField(row.index, next)
+                                onEdited: next => {
+                                    if (view.doc)
+                                        view.doc.setField(row.index, next);
+                                }
                             }
 
                             TextBox {
@@ -230,7 +244,7 @@ Item {
                                 visible: row.kind === "number" || (row.kind === "text" && row.choices.length === 0)
                                 width: parent.width
 
-                                onTextChanged: if (visible && text !== modelValue)
+                                onTextChanged: if (visible && view.doc && text !== modelValue)
                                                    view.doc.setField(row.index, text)
 
                                 Connections {
@@ -248,9 +262,10 @@ Item {
                         quiet: true
                         small: true
                         text: "Use downloaded value"
-                        visible: view.doc.defaultsReady && row.value !== row.shipped
+                        visible: view.doc !== null && view.doc.defaultsReady && row.value !== row.shipped
 
-                        onClicked: view.doc.resetField(row.index)
+                        onClicked: if (view.doc)
+                                       view.doc.resetField(row.index)
                     }
                 }
             }
@@ -307,6 +322,11 @@ Item {
             radius: 16
         }
 
+        // Block pointer clicks on the pinned bar from reaching controls underneath.
+        MouseArea {
+            anchors.fill: parent
+        }
+
         VText {
             anchors.left: parent.left
             anchors.leftMargin: 18
@@ -332,7 +352,8 @@ Item {
             text: "Revert"
             width: implicitWidth
 
-            onClicked: view.doc.discardChanges()
+            onClicked: if (view.doc)
+                           view.doc.discardChanges()
         }
 
         VButton {

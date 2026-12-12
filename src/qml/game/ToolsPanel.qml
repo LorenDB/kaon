@@ -11,7 +11,7 @@ Column {
     property Game game: null
 
     // Open/closed is remembered per game so leaving one open doesn't open the next.
-    readonly property string gameKey: game ? (String(game.store) + "/" + game.id) : ""
+    readonly property string gameKey: game ? (String(game.store) + "/" + game.settingsId) : ""
     readonly property int onCount: tools.filter(tool => tool.on).length
     // Rows from GameStatus.tools()
     property var tools: []

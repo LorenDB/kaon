@@ -91,9 +91,10 @@ Item {
             return;
         }
         const store = Number(game.store);
-        if (heldId === game.id && heldStore === store)
+        const identity = game.settingsId;
+        if (heldId === identity && heldStore === store)
             return;
-        heldId = game.id;
+        heldId = identity;
         heldStore = store;
         showOtherMods = false;
         if (pageFlick)
@@ -846,19 +847,14 @@ Item {
                 Column {
                     id: profileSection
 
-                    readonly property bool bundled: {
-                        const revision = GameStatus.revision;
-                        return view.cardMod && view.cardMod.hasBundledProfile();
-                    }
+                    readonly property bool bundled: GameStatus.revision >= 0 && view.cardMod !== null && view.cardMod.hasBundledProfile()
                     readonly property string profileHold: {
-                        const revision = GameStatus.revision;
-                        if (!view.cardMod || !view.cardMod.supportsProfiles || !view.game)
+                        if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsProfiles || !view.game)
                             return "";
                         return view.cardMod.profileHoldReason(view.game);
                     }
                     readonly property string profileName: {
-                        const revision = GameStatus.revision;
-                        if (!view.cardMod || !view.cardMod.supportsProfiles || !view.game)
+                        if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsProfiles || !view.game)
                             return "";
                         if (view.cardMod.profileHoldReason(view.game) !== "")
                             return "";
@@ -875,8 +871,7 @@ Item {
                     }
 
                     function catalogBusy(archive) {
-                        const activity = UevrProfileCatalog.activity;
-                        return UevrProfileCatalog.isDownloading(archive);
+                        return UevrProfileCatalog.activity >= 0 && UevrProfileCatalog.isDownloading(archive);
                     }
 
                     function importProfile(url, targetGame, targetMod) {
@@ -938,8 +933,9 @@ Item {
                         wrapMode: Text.Wrap
                     }
 
-                    Row {
+                    Flow {
                         spacing: 8
+                        width: parent.width
 
                         VButton {
                             enabled: profileSection.profileHold === ""
@@ -1078,14 +1074,12 @@ Item {
                     id: pluginSection
 
                     readonly property string pluginHold: {
-                        const revision = GameStatus.revision;
-                        if (!view.cardMod || !view.cardMod.supportsPlugins || !view.game)
+                        if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsPlugins || !view.game)
                             return "";
                         return view.cardMod.pluginHoldReason(view.game);
                     }
                     readonly property var pluginList: {
-                        const revision = GameStatus.revision;
-                        if (!view.cardMod || !view.cardMod.supportsPlugins || !view.game)
+                        if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsPlugins || !view.game)
                             return [];
                         if (view.cardMod.pluginHoldReason(view.game) !== "")
                             return [];
