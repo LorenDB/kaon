@@ -322,19 +322,33 @@ public:
                 }
             }
 
-            const auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
-            auto sandboxBinary = installationInfo["wineVersion"_L1]["bin"_L1].toString();
+            const auto wineVersion = installationInfo["wineVersion"_L1].toObject();
+            auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
+            if (!sandboxPrefix.isEmpty())
+                sandboxPrefix = QDir::cleanPath(sandboxPrefix);
+            auto sandboxBinary = wineVersion["bin"_L1].toString();
+            const bool isProton = wineVersion["type"_L1].toString().compare("proton"_L1, Qt::CaseInsensitive) == 0 ||
+                                  sandboxBinary.endsWith("/proton"_L1);
+
             m_winePrefix = Flatpak::hostPath(m_flatpakAppId, sandboxPrefix);
+            // Heroic stores STEAM_COMPAT_DATA_PATH in winePrefix for Proton games; Proton creates
+            // the actual Wine prefix (system.reg, drive_c/) inside <winePrefix>/pfx.
+            if (isProton && !sandboxPrefix.isEmpty() && !sandboxPrefix.endsWith("/pfx"_L1))
+            {
+                sandboxPrefix += "/pfx"_L1;
+                m_winePrefix += "/pfx"_L1;
+            }
             m_wineBinary = Flatpak::hostPath(m_flatpakAppId, sandboxBinary);
 
             qCDebug(HeroicLog) << "Found Wine prefix for" << m_name << "at" << m_winePrefix;
 
             // Launching Proton's wrapper directly does not work, so use the Wine binary it ships.
             // The sandbox path keeps the launcher's original spelling; only the host copy is rewritten.
-            if (sandboxBinary.endsWith("/proton"_L1))
+            static constexpr auto protonSuffix = "/proton"_L1;
+            if (sandboxBinary.endsWith(protonSuffix))
             {
-                auto protonBase = sandboxBinary;
-                protonBase.remove("/proton"_L1);
+                // Strip only the trailing "/proton", not earlier segments like ".../tools/proton/...".
+                const auto protonBase = sandboxBinary.chopped(protonSuffix.size());
                 const auto hostBase = Flatpak::hostPath(m_flatpakAppId, protonBase);
                 // Steam Frame / arm64 Proton runs files/bin-arm64/wine when the prefix was made from
                 // default_pfx_arm64. files/bin/wine on that build is the wrong architecture.
