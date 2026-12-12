@@ -87,6 +87,12 @@ void Launcher::play(Game *game)
     // Installed mods and native VR only need the game itself
     if (!m_mod || m_mod->type() == Mod::Type::Installable)
     {
+        if (!game->canLaunch())
+        {
+            m_game.clear();
+            m_mod.clear();
+            return;
+        }
         game->launch();
         setPhase(GameStarting);
         m_dismiss.start(8000);
@@ -115,6 +121,13 @@ void Launcher::play(Game *game)
 }
 
 void Launcher::openModNow()
+{
+    if (m_phase != WaitingForGame && m_phase != Countdown)
+        return;
+    launchModNow();
+}
+
+void Launcher::launchModNow()
 {
     m_tick.stop();
     m_poll.stop();
@@ -167,10 +180,9 @@ void Launcher::stop()
     m_dismiss.stop();
     m_remaining = 0;
     emit remainingChanged();
-    setPhase(Idle);
     m_game.clear();
     m_mod.clear();
-    emit stateChanged();
+    setPhase(Idle);
 }
 
 void Launcher::startCountdown()
@@ -200,7 +212,7 @@ void Launcher::onGameReady()
 
     // --attach waits for the game by itself, so there is nothing to count down to
     if (autoAttach())
-        openModNow();
+        launchModNow();
     else
         startCountdown();
 }

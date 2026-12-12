@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include <memory>
@@ -357,19 +358,20 @@ void Wine::runInWine(const QString &prettyName,
 
 QString Wine::whichWine() const
 {
-    QString result;
-
-    QProcess whichWineProc;
-    whichWineProc.start("which"_L1, {"wine"_L1});
-    whichWineProc.waitForFinished();
-    if (whichWineProc.exitCode() == 0)
-        result = whichWineProc.readAllStandardOutput().trimmed();
+    QString result = QStandardPaths::findExecutable("wine"_L1);
 
     // If we can't find a system Wine, we might be able to piggyback off Proton installs from Steam, Heroic, or Epic
     if (result.isEmpty())
+    {
         for (const auto g : Heroic::instance()->games() + Steam::instance()->games() + Epic::instance()->games())
-            if (!g->wineBinary().isEmpty())
+        {
+            if (g && !g->wineBinary().isEmpty() && QFileInfo::exists(g->wineBinary()))
+            {
                 result = g->wineBinary();
+                break;
+            }
+        }
+    }
 
     return result;
 }

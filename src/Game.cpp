@@ -348,7 +348,7 @@ namespace
         if (pe.size() != 24 || !pe.startsWith(QByteArrayView{"PE\0\0", 4}))
             return false;
         const auto sections = qMin<quint16>(qFromLittleEndian<quint16>(pe.constData() + 6), 96);
-        if (!raw.seek(peOffset + 24 + qFromLittleEndian<quint16>(pe.constData() + 20)))
+        if (!raw.seek(qint64(peOffset) + 24 + qFromLittleEndian<quint16>(pe.constData() + 20)))
             return false;
 
         // Section headers are 40 bytes: the name, then PointerToRawData at 20
@@ -646,6 +646,8 @@ QStringList Game::layoutRoots() const
     QStringList roots{installDir};
     for (const auto &exe : std::as_const(m_executables))
     {
+        if (exe.executable.isEmpty())
+            continue;
         for (auto dir = QFileInfo{exe.executable}.absolutePath(); !roots.contains(dir); dir = QFileInfo{dir}.absolutePath())
         {
             roots << dir;
@@ -897,27 +899,27 @@ void Game::detectArchitectures()
                 ds.setByteOrder(QDataStream::LittleEndian);
 
                 // Verify DOS header (MZ signature)
-                raw.seek(0);
-                quint16 dosSig;
+                if (!raw.seek(0))
+                    continue;
+                quint16 dosSig = 0;
                 ds >> dosSig;
-                if (dosSig != 0x5A4D)
+                if (ds.status() != QDataStream::Ok || dosSig != 0x5A4D)
                     continue;
 
                 // Read PE header offset
-                raw.seek(0x3C);
-                qint32 peOffset;
+                if (!raw.seek(0x3C))
+                    continue;
+                quint32 peOffset = 0;
                 ds >> peOffset;
-
-                // Seek to PE header and verify signature
-                raw.seek(peOffset);
-                quint32 peSig;
-                ds >> peSig;
-                if (peSig != 0x00004550)
+                if (ds.status() != QDataStream::Ok || !raw.seek(peOffset))
                     continue;
 
-                // Read the Machine field (architecture)
-                quint16 machine;
-                ds >> machine;
+                // Verify PE signature and read Machine field (architecture)
+                quint32 peSig = 0;
+                quint16 machine = 0;
+                ds >> peSig >> machine;
+                if (ds.status() != QDataStream::Ok || peSig != 0x00004550)
+                    continue;
 
                 // Determine architecture
                 switch (machine)

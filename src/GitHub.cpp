@@ -21,7 +21,7 @@ namespace
 
     bool isApi(const QUrl &url)
     {
-        return url.host() == ApiHost;
+        return url.scheme() == "https"_L1 && url.host() == ApiHost;
     }
 
     QString normalizedToken(QString token)

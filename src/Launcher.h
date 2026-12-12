@@ -72,6 +72,7 @@ private:
 
     void setPhase(Phase phase);
     void startCountdown();
+    void launchModNow();
     // The game's binary is up: inject now with auto-attach, or count down to a manual open
     void onGameReady();
 

@@ -142,9 +142,8 @@ void GamesFilterModel::setSearch(const QString &search)
         return;
     beginFilterChange();
     m_search = search;
-    emit searchChanged();
     endFilterChange();
-    saveFilters();
+    emit searchChanged();
 }
 
 void GamesFilterModel::setSortType(SortType sortType)
@@ -152,9 +151,9 @@ void GamesFilterModel::setSortType(SortType sortType)
     if (m_sortType == sortType)
         return;
     m_sortType = sortType;
-    emit sortTypeChanged(m_sortType);
     // begin/endFilterChange only refilters. Changing how lessThan orders rows needs a full invalidate.
     invalidate();
+    emit sortTypeChanged(m_sortType);
     saveFilters();
 }
 
@@ -164,10 +163,10 @@ void GamesFilterModel::setFeatureFilterType(FilterType type)
         return;
     beginFilterChange();
     m_featureFilterType = type;
+    endFilterChange();
     emit featureFilterTypeChanged(type);
     ++m_filterRevision;
     emit filterRevisionChanged();
-    endFilterChange();
     saveFilters();
 }
 
@@ -197,10 +196,10 @@ void GamesFilterModel::setEngineFilter(Game::Engine engine, bool state)
         return;
     beginFilterChange();
     m_engineFilter.setFlag(engine, state);
+    endFilterChange();
     emit engineFilterChanged();
     ++m_filterRevision;
     emit filterRevisionChanged();
-    endFilterChange();
     saveFilters();
 }
 
@@ -210,10 +209,10 @@ void GamesFilterModel::setTypeFilter(Game::AppType type, bool state)
         return;
     beginFilterChange();
     m_typeFilter.setFlag(type, state);
+    endFilterChange();
     emit typeFilterChanged();
     ++m_filterRevision;
     emit filterRevisionChanged();
-    endFilterChange();
     saveFilters();
 }
 
@@ -223,10 +222,10 @@ void GamesFilterModel::setFeatureFilter(Game::Feature feature, bool state)
         return;
     beginFilterChange();
     m_featureFilter.setFlag(feature, state);
+    endFilterChange();
     emit featureFilterChanged();
     ++m_filterRevision;
     emit filterRevisionChanged();
-    endFilterChange();
     saveFilters();
 }
 
@@ -236,10 +235,10 @@ void GamesFilterModel::setStoreFilter(Game::Store store, bool state)
         return;
     beginFilterChange();
     m_storeFilter.setFlag(store, state);
+    endFilterChange();
     emit storeFilterChanged();
     ++m_filterRevision;
     emit filterRevisionChanged();
-    endFilterChange();
     saveFilters();
 }
 
@@ -412,6 +411,8 @@ bool GamesFilterModel::lessThan(const QModelIndex &left, const QModelIndex &righ
 {
     const auto leftGame = sourceModel()->data(left, Store::Roles::GameObject).value<Game *>();
     const auto rightGame = sourceModel()->data(right, Store::Roles::GameObject).value<Game *>();
+    if (!leftGame || !rightGame)
+        return leftGame && !rightGame;
 
     switch (m_sortType)
     {
@@ -423,7 +424,14 @@ bool GamesFilterModel::lessThan(const QModelIndex &left, const QModelIndex &righ
         // Never-played games all compare equal on date; break the tie by name so rescans keep them put.
         return gameNameLess(leftGame, rightGame);
     default:
-        Aptabase::instance()->track("invalid-sort-type-bug", {{"sortType", m_sortType}});
+    {
+        static QSet<int> reportedInvalidSorts;
+        if (const auto raw = static_cast<int>(m_sortType); !reportedInvalidSorts.contains(raw))
+        {
+            reportedInvalidSorts.insert(raw);
+            Aptabase::instance()->track("invalid-sort-type-bug", {{"sortType", m_sortType}});
+        }
         return leftGame->id() < rightGame->id();
+    }
     }
 }
