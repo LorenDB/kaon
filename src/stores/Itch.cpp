@@ -100,12 +100,15 @@ public:
         const auto json = QJsonDocument::fromJson(unzipJsonProc.readAllStandardOutput());
         const auto game = json["game"_L1].toObject();
 
-        m_id = QString::number(game["id"_L1].toInt());
+        m_id = QString::number(game["id"_L1].toInteger());
         m_name = game["title"_L1].toString();
         m_installDir = installPath;
-        m_cardImage = "image://itch-image/"_L1 + game["coverUrl"_L1].toString();
-        m_heroImage = m_cardImage;
-        m_icon = m_cardImage;
+        if (const auto coverUrl = game["coverUrl"_L1].toString(); !coverUrl.isEmpty())
+        {
+            m_cardImage = "image://itch-image/"_L1 + coverUrl;
+            m_heroImage = m_cardImage;
+            m_icon = m_cardImage;
+        }
 
         m_wineBinary = wineBinary;
         m_winePrefix = winePrefix;
@@ -120,22 +123,56 @@ public:
 
         if (ITCH_DB != nullptr && ITCH_DB->isOpen())
         {
-            if (QSqlQuery q{*ITCH_DB}; q.exec("SELECT last_touched_at, verdict FROM caves WHERE game_id='%1'"_L1.arg(m_id)))
+            QSqlQuery q{*ITCH_DB};
+            q.prepare("SELECT last_touched_at, verdict, install_folder_name FROM caves WHERE game_id = ?"_L1);
+            q.addBindValue(m_id);
+            if (q.exec())
             {
-                q.first();
-                m_lastPlayed = QDateTime::fromString(q.value(0).toString(), Qt::ISODateWithMs);
-
-                const auto verdict = QJsonDocument::fromJson(q.value(1).toByteArray()).object();
-                const auto &candidates = verdict["candidates"_L1].toArray();
-                for (const auto &candidate : candidates)
+                const auto folderName = QFileInfo{installPath}.fileName();
+                QString matchedTouched;
+                QByteArray matchedVerdict;
+                bool matched = false;
+                while (q.next())
                 {
-                    LaunchOption lo;
-                    lo.executable = m_installDir + '/' + candidate["path"_L1].toString();
-                    if (const auto flavor = candidate["flavor"_L1].toString(); flavor == "linux"_L1)
-                        lo.platform = Platform::Linux;
-                    else if (flavor == "html"_L1)
-                        continue; // skip these as executables
-                    m_executables[0] = lo;
+                    const bool folderMatch = q.value(2).toString() == folderName;
+                    if (!matched || folderMatch)
+                    {
+                        matchedTouched = q.value(0).toString();
+                        matchedVerdict = q.value(1).toByteArray();
+                        matched = true;
+                        if (folderMatch)
+                            break;
+                    }
+                }
+                if (matched)
+                {
+                    m_lastPlayed = QDateTime::fromString(matchedTouched, Qt::ISODateWithMs);
+
+                    const auto verdict = QJsonDocument::fromJson(matchedVerdict).object();
+                    const auto &candidates = verdict["candidates"_L1].toArray();
+                    for (const auto &candidate : candidates)
+                    {
+                        const auto relPath = candidate["path"_L1].toString();
+                        if (relPath.isEmpty())
+                            continue;
+                        LaunchOption lo;
+                        lo.executable = resolveWindowsPath(m_installDir, relPath);
+                        if (!QFileInfo{lo.executable}.isFile())
+                            continue;
+                        const auto flavor = candidate["flavor"_L1].toString().toLower();
+                        if (flavor == "linux"_L1 || flavor == "script"_L1)
+                            lo.platform = Platform::Linux;
+                        else if (flavor == "macos"_L1 || flavor == "osx"_L1)
+                            lo.platform = Platform::MacOS;
+                        else if (flavor == "windows"_L1 || flavor == "exe"_L1)
+                            lo.platform = Platform::Windows;
+                        else if (flavor == "html"_L1 || flavor == "jar"_L1)
+                            continue;
+                        else
+                            lo.platform =
+                                lo.executable.endsWith(".exe"_L1, Qt::CaseInsensitive) ? Platform::Windows : Platform::Linux;
+                        m_executables[m_executables.size()] = lo;
+                    }
                 }
             }
         }
