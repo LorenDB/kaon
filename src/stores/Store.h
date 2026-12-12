@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QFuture>
 #include <QList>
 
 #include "Game.h"
@@ -46,6 +47,7 @@ protected:
     };
 
     explicit Store(QObject *parent = nullptr, Start start = Start::Now);
+    ~Store() override;
 
     // Steam, Heroic, and Epic call this so AfterLaunchers stores know when every library has been published.
     void countAsLauncher();
@@ -69,6 +71,7 @@ private:
     void endScan();
     void noteLauncherFinished();
 
+    QFuture<void> m_scanFuture;
     bool m_autoscan = true;
     bool m_scanning = false;
     bool m_activeScan = false;

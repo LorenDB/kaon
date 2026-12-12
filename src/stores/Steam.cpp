@@ -14,6 +14,7 @@
 #include <QSignalBlocker>
 #include <QSysInfo>
 #include <QTimer>
+#include <QUrl>
 #include <QVariant>
 #include <QtConcurrentRun>
 
@@ -723,13 +724,13 @@ public:
         // and only walk the folder for whatever is still missing: some games keep theirs in a subdirectory.
         const auto imageDir = steamRoot + "/appcache/librarycache/"_L1 + m_id;
         if (QFileInfo::exists(imageDir + "/library_600x900.jpg"_L1))
-            m_cardImage = "file://"_L1 + imageDir + "/library_600x900.jpg"_L1;
+            m_cardImage = QUrl::fromLocalFile(imageDir + "/library_600x900.jpg"_L1).toString();
         else if (QFileInfo::exists(imageDir + "/library_capsule.jpg"_L1))
-            m_cardImage = "file://"_L1 + imageDir + "/library_capsule.jpg"_L1;
+            m_cardImage = QUrl::fromLocalFile(imageDir + "/library_capsule.jpg"_L1).toString();
         if (QFileInfo::exists(imageDir + "/library_hero.jpg"_L1))
-            m_heroImage = "file://"_L1 + imageDir + "/library_hero.jpg"_L1;
+            m_heroImage = QUrl::fromLocalFile(imageDir + "/library_hero.jpg"_L1).toString();
         if (QFileInfo::exists(imageDir + "/logo.png"_L1))
-            m_logoImage = "file://"_L1 + imageDir + "/logo.png"_L1;
+            m_logoImage = QUrl::fromLocalFile(imageDir + "/logo.png"_L1).toString();
 
         // Some apps nest these one directory down. One level is enough; a recursive walk of every
         // app's cache runs once per installed game before the library can appear.
@@ -737,11 +738,11 @@ public:
         {
             const auto takeImage = [this](const QString &fileName, const QString &filePath) {
                 if ((fileName == "library_600x900.jpg"_L1 || fileName == "library_capsule.jpg"_L1) && m_cardImage.isEmpty())
-                    m_cardImage = "file://"_L1 + filePath;
+                    m_cardImage = QUrl::fromLocalFile(filePath).toString();
                 else if (fileName == "library_hero.jpg"_L1 && m_heroImage.isEmpty())
-                    m_heroImage = "file://"_L1 + filePath;
+                    m_heroImage = QUrl::fromLocalFile(filePath).toString();
                 else if (fileName == "logo.png"_L1 && m_logoImage.isEmpty())
-                    m_logoImage = "file://"_L1 + filePath;
+                    m_logoImage = QUrl::fromLocalFile(filePath).toString();
             };
             const auto entries = QDir{imageDir}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
             for (const auto &fi : entries)
@@ -920,10 +921,10 @@ public:
                             // We prefer to use the .jpg but will fall back to the .ico if the .jpg is unavailable
                             if (QFileInfo fi{u"%1/appcache/librarycache/%2/%3.jpg"_s.arg(steamRoot, m_id, logoId)};
                                 fi.exists())
-                                m_icon = "file://"_L1 + fi.absoluteFilePath();
+                                m_icon = QUrl::fromLocalFile(fi.absoluteFilePath()).toString();
                             else if (QFileInfo fi{u"%1/steam/games/%2.ico"_s.arg(steamRoot, logoId)};
                                      fi.exists() && m_icon.isEmpty())
-                                m_icon = "file://"_L1 + fi.absoluteFilePath();
+                                m_icon = QUrl::fromLocalFile(fi.absoluteFilePath()).toString();
                         }
                         else if ((kv.key == "openvrsupport"_L1 || kv.key == "openxrsupport"_L1) &&
                                  !m_features.testFlag(Feature::VR))

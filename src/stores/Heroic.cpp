@@ -14,6 +14,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QUrl>
 #include <QVariant>
 
 #include "DownloadManager.h"
@@ -24,6 +25,7 @@ Q_LOGGING_CATEGORY(HeroicLog, "heroic")
 namespace
 {
     QJsonArray amazonLibraryCache;
+    QJsonObject gogApiInfoCache;
 }
 
 class HeroicGame : public Game
@@ -209,10 +211,9 @@ public:
             if (m_executables.isEmpty())
                 qCDebug(HeroicLog) << "No GOG launch executable found in metadata for" << m_id << "under" << m_installDir;
 
-            if (QFile storeCacheFile{heroicRoot + "/store_cache/gog_api_info.json"};
-                storeCacheFile.open(QIODevice::ReadOnly))
+            if (!gogApiInfoCache.isEmpty())
             {
-                auto storeCache = QJsonDocument::fromJson(storeCacheFile.readAll())["gog_%1"_L1.arg(m_id)];
+                const auto storeCache = gogApiInfoCache.value("gog_%1"_L1.arg(m_id));
                 const auto formatGogUrl = [](QString raw) -> QString {
                     if (raw.isEmpty())
                         return {};
@@ -320,7 +321,7 @@ public:
                     return art;
                 const auto host = toHost(art);
                 if (QFileInfo::exists(host))
-                    return "file://"_L1 + host;
+                    return QUrl::fromLocalFile(host).toString();
                 return {};
             };
 
@@ -443,7 +444,7 @@ public:
             icons.next();
             if (icons.fileName().startsWith(m_id))
             {
-                m_icon = "file://"_L1 + icons.filePath();
+                m_icon = QUrl::fromLocalFile(icons.filePath()).toString();
                 break;
             }
         }
@@ -489,7 +490,7 @@ void Heroic::discover(bool report)
         QString name;
     };
     const QList<Candidate> candidates = {
-        {QDir::homePath() + "/.config/heroic"_L1, {}, "Heroic"_L1},
+        {QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/heroic"_L1, {}, "Heroic"_L1},
         {QDir::homePath() + "/.var/app/"_L1 + Flatpak::HeroicAppId + "/config/heroic"_L1,
          Flatpak::HeroicAppId,
          "Heroic (Flatpak)"_L1},
@@ -609,6 +610,9 @@ bool Heroic::readLibrary(QList<Game *> &games)
                 add(new HeroicGame{HeroicGame::SubStore::Epic, game.toObject(), root, install.flatpakAppId, nullptr});
         }
 
+        gogApiInfoCache = {};
+        if (QFile storeCacheFile{root + "/store_cache/gog_api_info.json"_L1}; storeCacheFile.open(QIODevice::ReadOnly))
+            gogApiInfoCache = QJsonDocument::fromJson(storeCacheFile.readAll()).object();
         if (QFile gogInstalled{root + "/gog_store/installed.json"_L1}; gogInstalled.open(QIODevice::ReadOnly))
         {
             qCDebug(HeroicLog) << "Found GOG:" << gogInstalled.fileName();

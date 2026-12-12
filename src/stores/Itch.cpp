@@ -234,8 +234,8 @@ Itch *Itch::instance()
 
 void Itch::discover(bool report)
 {
-    static const QStringList itchPaths = {
-        QDir::homePath() + "/.config/itch"_L1,
+    const QStringList itchPaths = {
+        QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/itch"_L1,
         // Flatpak itch is still unsupported: those games are assumed to use the system Wine prefix,
         // which does not match the sandbox. Snap stores stay unsupported as well.
         // QDir::homePath() + "/.var/app/io.itch.itch/config/itch"_L1,

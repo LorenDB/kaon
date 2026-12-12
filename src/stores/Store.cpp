@@ -57,9 +57,15 @@ Store::Store(QObject *parent, Start start)
     });
 }
 
+Store::~Store()
+{
+    if (m_scanFuture.isRunning())
+        m_scanFuture.waitForFinished();
+}
+
 int Store::rowCount(const QModelIndex &parent) const
 {
-    return m_games.count();
+    return parent.isValid() ? 0 : m_games.count();
 }
 
 QVariant Store::data(const QModelIndex &index, int role) const
@@ -138,7 +144,7 @@ void Store::startScan()
 
     prepareScan();
 
-    (void)QtConcurrent::run([this] {
+    m_scanFuture = QtConcurrent::run([this] {
         Q_ASSERT(QThread::currentThread() != thread());
 
         QList<Game *> games;
