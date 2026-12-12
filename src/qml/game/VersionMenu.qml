@@ -171,6 +171,16 @@ Item {
                         radius: 12
                     }
 
+                    MouseArea {
+                        anchors.fill: parent
+                        cursorShape: Qt.IBeamCursor
+
+                        onClicked: mouse => {
+                            searchInput.forceActiveFocus();
+                            searchInput.cursorPosition = mouse.x < searchInput.x ? 0 : searchInput.text.length;
+                        }
+                    }
+
                     Icon {
                         anchors.left: parent.left
                         anchors.leftMargin: 12
@@ -185,11 +195,12 @@ Item {
                         id: searchInput
 
                         activeFocusOnTab: true
+                        anchors.bottom: parent.bottom
                         anchors.left: parent.left
                         anchors.leftMargin: 34
                         anchors.right: clearSearch.visible ? clearSearch.left : parent.right
                         anchors.rightMargin: 4
-                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.top: parent.top
                         clip: true
                         color: Theme.glassText
                         font.family: Theme.font
@@ -197,6 +208,7 @@ Item {
                         selectByMouse: true
                         selectedTextColor: Theme.glass
                         selectionColor: Theme.glassMuted
+                        verticalAlignment: TextInput.AlignVCenter
 
                         Keys.onEscapePressed: {
                             if (text !== "") {
@@ -209,6 +221,7 @@ Item {
                         onTextEdited: releases.filterText = text
 
                         VText {
+                            anchors.verticalCenter: parent.verticalCenter
                             color: Theme.glassFaint
                             font.pixelSize: 13
                             text: "Search versions"

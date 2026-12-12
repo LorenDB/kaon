@@ -19,15 +19,26 @@ Rectangle {
     implicitWidth: 320
     radius: 12
 
+    MouseArea {
+        anchors.fill: parent
+        cursorShape: Qt.IBeamCursor
+
+        onClicked: mouse => {
+            input.forceActiveFocus();
+            input.cursorPosition = mouse.x < input.x ? 0 : input.text.length;
+        }
+    }
+
     TextInput {
         id: input
 
         activeFocusOnTab: true
+        anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.leftMargin: 14
         anchors.right: parent.right
         anchors.rightMargin: 14
-        anchors.verticalCenter: parent.verticalCenter
+        anchors.top: parent.top
         clip: true
         color: Theme.glassText
         echoMode: box.conceal ? TextInput.PasswordEchoOnEdit : TextInput.Normal
@@ -37,8 +48,10 @@ Rectangle {
         selectByMouse: true
         selectedTextColor: Theme.glass
         selectionColor: Theme.glassMuted
+        verticalAlignment: TextInput.AlignVCenter
 
         VText {
+            anchors.verticalCenter: parent.verticalCenter
             color: Theme.glassFaint
             font.pixelSize: 14
             text: box.placeholder
