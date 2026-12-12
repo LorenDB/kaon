@@ -136,7 +136,7 @@ namespace
             pad.stickY = 0;
             if (ax > 0.55)
                 pad.stickX = x > 0 ? 1 : -1;
-            else if (ax < 0.25)
+            else if ((pad.stickX > 0 && x < 0) || (pad.stickX < 0 && x > 0))
                 pad.stickX = 0;
         }
         else
@@ -144,7 +144,7 @@ namespace
             pad.stickX = 0;
             if (ay > 0.55)
                 pad.stickY = y > 0 ? 1 : -1;
-            else if (ay < 0.25)
+            else if ((pad.stickY > 0 && y < 0) || (pad.stickY < 0 && y > 0))
                 pad.stickY = 0;
         }
     }
@@ -368,6 +368,39 @@ public:
         pad->draining = false;
     }
 
+    void syncPad(Pad &pad)
+    {
+        if (pad.fd < 0)
+            return;
+
+        unsigned long keyState[(KEY_MAX / (sizeof(unsigned long) * 8)) + 1]{};
+        if (ioctl(pad.fd, EVIOCGKEY(sizeof(keyState)), keyState) >= 0)
+        {
+            pad.dpadLeft = testBit(keyState, BTN_DPAD_LEFT) || (pad.arrowsAreDpad && testBit(keyState, KEY_LEFT));
+            pad.dpadRight = testBit(keyState, BTN_DPAD_RIGHT) || (pad.arrowsAreDpad && testBit(keyState, KEY_RIGHT));
+            pad.dpadUp = testBit(keyState, BTN_DPAD_UP) || (pad.arrowsAreDpad && testBit(keyState, KEY_UP));
+            pad.dpadDown = testBit(keyState, BTN_DPAD_DOWN) || (pad.arrowsAreDpad && testBit(keyState, KEY_DOWN));
+        }
+        else
+        {
+            pad.dpadLeft = pad.dpadRight = pad.dpadUp = pad.dpadDown = false;
+        }
+
+        const auto refreshAxis = [&pad](Axis &axis, int code) {
+            if (!axis.present)
+                return;
+            input_absinfo info{};
+            if (ioctl(pad.fd, EVIOCGABS(code), &info) >= 0)
+                axis.value = info.value;
+        };
+        refreshAxis(pad.x, ABS_X);
+        refreshAxis(pad.y, ABS_Y);
+        refreshAxis(pad.rx, ABS_RX);
+        refreshAxis(pad.ry, ABS_RY);
+        refreshAxis(pad.hatX, ABS_HAT0X);
+        refreshAxis(pad.hatY, ABS_HAT0Y);
+    }
+
     void handleEvent(Pad &pad, const input_event &event)
     {
         if (event.type == EV_KEY)
@@ -481,13 +514,15 @@ public:
                 break;
             }
         }
-        else if (event.type != EV_SYN)
+        else if (event.type == EV_SYN)
         {
-            return;
+            if (event.code == SYN_DROPPED)
+                syncPad(pad);
+            else if (event.code != SYN_REPORT)
+                return;
+            updateDirection(pad);
+            publishMotion();
         }
-
-        updateDirection(pad);
-        publishMotion();
     }
 
     void publishMotion()

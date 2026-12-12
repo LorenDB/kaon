@@ -43,6 +43,8 @@ namespace VrEnvironment
     // Reads the host configuration. Cheap (two small JSON files) and cached for
     // a couple of seconds, since GameStatus asks once per game on every refresh.
     Status detect();
+    // Drops the cached result so the next detect() re-reads host configuration immediately.
+    void invalidate();
 
     // Proton keeps its Wine at <tool>/files/bin/wine, <tool>/files/bin-arm64/wine
     // or <tool>/dist/bin/wine (same spelling as GameStatus' compatToolName).

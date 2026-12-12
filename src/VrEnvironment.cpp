@@ -1,7 +1,7 @@
 #include "VrEnvironment.h"
 
-#include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
@@ -11,13 +11,65 @@
 
 namespace
 {
+    QElapsedTimer &cacheTimer()
+    {
+        static QElapsedTimer timer;
+        return timer;
+    }
+
     QString openvrPathsFile()
     {
         return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/openvr/openvrpaths.vrpath"_L1;
     }
 
+    QString openXrArchSuffix()
+    {
+#if defined(__x86_64__)
+        return "x86_64"_L1;
+#elif defined(__aarch64__)
+        return "aarch64"_L1;
+#elif defined(__i386__)
+        return "i686"_L1;
+#elif defined(__arm__)
+        return "arm"_L1;
+#else
+        return {};
+#endif
+    }
+
+    QStringList openXrConfigDirs()
+    {
+        QStringList dirs;
+        if (const auto user = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation); !user.isEmpty())
+            dirs << user;
+        const auto xdgDirs = qEnvironmentVariable("XDG_CONFIG_DIRS");
+        const auto systemDirs = xdgDirs.isEmpty() ? QStringList{"/etc/xdg"_L1} : xdgDirs.split(u':', Qt::SkipEmptyParts);
+        for (const auto &dir : systemDirs)
+            if (!dirs.contains(dir))
+                dirs << dir;
+        return dirs;
+    }
+
+    QStringList openXrActiveRuntimeCandidates()
+    {
+        QStringList candidates;
+        const auto arch = openXrArchSuffix();
+        for (const auto &base : openXrConfigDirs())
+        {
+            const auto dir = base + "/openxr/1"_L1;
+            if (!arch.isEmpty())
+                candidates << dir + "/active_runtime."_L1 + arch + ".json"_L1;
+            candidates << dir + "/active_runtime.json"_L1;
+        }
+        return candidates;
+    }
+
     QString openXrActiveRuntimeFile()
     {
+        const auto candidates = openXrActiveRuntimeCandidates();
+        for (const auto &path : candidates)
+            if (QFileInfo::exists(path))
+                return path;
         return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/openxr/1/active_runtime.json"_L1;
     }
 
@@ -50,6 +102,23 @@ namespace
         const QString canonical = manifest.canonicalFilePath();
         const QString base = QFileInfo{canonical.isEmpty() ? manifest.absoluteFilePath() : canonical}.absolutePath();
         return QDir::cleanPath(base + QLatin1Char('/') + libraryPath);
+    }
+
+    bool hasValidOpenXrManifest(const QString &manifestJson, const QString &manifestPath)
+    {
+        if (manifestJson.isEmpty())
+            return false;
+        const auto doc = QJsonDocument::fromJson(manifestJson.toUtf8());
+        if (!doc.isObject())
+            return false;
+        const auto runtime = doc.object().value("runtime"_L1).toObject();
+        const auto library = runtime.value("library_path"_L1).toString().trimmed();
+        if (library.isEmpty())
+            return false;
+        // A bare filename (no '/') is resolved by the dynamic linker (dlopen) via system library paths.
+        if (!library.contains(u'/'))
+            return true;
+        return fileExists(resolveRuntimeLibrary(library, manifestPath));
     }
 } // namespace
 
@@ -85,18 +154,16 @@ bool VrEnvironment::Test::hasOpenXrRuntime(const QString &activeRuntimeJson,
                                            const QString &xrRuntimeJson,
                                            const QString &activeRuntimePath)
 {
-    // XR_RUNTIME_JSON bypasses the active_runtime.json lookup entirely.
-    if (fileExists(xrRuntimeJson))
-        return true;
+    // XR_RUNTIME_JSON bypasses the active_runtime.json lookup entirely — even when it points to a
+    // missing or invalid manifest, the OpenXR loader does not fall back to active_runtime.json.
+    if (!xrRuntimeJson.isEmpty())
+    {
+        if (!fileExists(xrRuntimeJson))
+            return false;
+        return hasValidOpenXrManifest(readText(xrRuntimeJson), xrRuntimeJson);
+    }
 
-    if (activeRuntimeJson.isEmpty())
-        return false;
-    const auto doc = QJsonDocument::fromJson(activeRuntimeJson.toUtf8());
-    if (!doc.isObject())
-        return false;
-    const auto runtime = doc.object().value("runtime"_L1).toObject();
-    const auto library = runtime.value("library_path"_L1).toString();
-    return fileExists(resolveRuntimeLibrary(library, activeRuntimePath));
+    return hasValidOpenXrManifest(activeRuntimeJson, activeRuntimePath);
 }
 
 QString VrEnvironment::Test::openXrRuntimeName(const QString &activeRuntimeJson)
@@ -107,35 +174,42 @@ QString VrEnvironment::Test::openXrRuntimeName(const QString &activeRuntimeJson)
     return doc.object().value("runtime"_L1).toObject().value("name"_L1).toString();
 }
 
+void VrEnvironment::invalidate()
+{
+    cacheTimer().invalidate();
+}
+
 VrEnvironment::Status VrEnvironment::detect()
 {
     // GameStatus asks once per game on every status refresh; the library can hold
     // a hundred games, so answers are kept while the files stay put. Only the UI
     // thread uses this.
     static Status cached;
-    static qint64 lookedAt = 0;
-    const auto now = QDateTime::currentMSecsSinceEpoch();
-    if (lookedAt != 0 && now - lookedAt < 2000)
+    auto &timer = cacheTimer();
+    if (timer.isValid() && timer.elapsed() < 2000)
         return cached;
-    lookedAt = now;
+    timer.start();
 
     const auto vrOverride = QString::fromLocal8Bit(qgetenv("VR_OVERRIDE"));
     const auto xrRuntimeJson = QString::fromLocal8Bit(qgetenv("XR_RUNTIME_JSON"));
 
     const auto vrpathJson = readText(openvrPathsFile());
-    const auto activeJson = readText(openXrActiveRuntimeFile());
+    const auto activePath = openXrActiveRuntimeFile();
+    const auto activeJson = readText(activePath);
 
     cached.openVrRuntimePath = Test::openVrRuntimeDirectory(vrpathJson, vrOverride);
     cached.hasOpenVr = !cached.openVrRuntimePath.isEmpty();
     cached.openVrFromOverride = cached.hasOpenVr && dirExists(vrOverride);
-    cached.hasOpenXr = Test::hasOpenXrRuntime(activeJson, xrRuntimeJson, openXrActiveRuntimeFile());
+    cached.hasOpenXr = Test::hasOpenXrRuntime(activeJson, xrRuntimeJson, activePath);
     // Prefer the override's manifest name when one is forced, otherwise the
     // registered runtime's own name ("SteamVR", "Monado", ...).
-    cached.openXrFromOverride = !xrRuntimeJson.isEmpty() && fileExists(xrRuntimeJson);
+    cached.openXrFromOverride = cached.hasOpenXr && !xrRuntimeJson.isEmpty();
     if (cached.openXrFromOverride)
         cached.activeRuntimeName = Test::openXrRuntimeName(readText(xrRuntimeJson));
-    else
+    else if (cached.hasOpenXr)
         cached.activeRuntimeName = Test::openXrRuntimeName(activeJson);
+    else
+        cached.activeRuntimeName.clear();
     return cached;
 }
 
@@ -184,9 +258,12 @@ bool VrEnvironment::looksLikeProtonPrefix(const QString &prefix)
 
 QStringList VrEnvironment::watchedFiles()
 {
-    QStringList files{openvrPathsFile(), openXrActiveRuntimeFile()};
-    // Watch the directories too: neither file exists before its runtime's first run.
-    files << QFileInfo{openvrPathsFile()}.absolutePath() << QFileInfo{openXrActiveRuntimeFile()}.absolutePath();
+    QStringList files{openvrPathsFile()};
+    files << QFileInfo{openvrPathsFile()}.absolutePath();
+    for (const auto &candidate : openXrActiveRuntimeCandidates())
+    {
+        files << candidate << QFileInfo{candidate}.absolutePath();
+    }
     files.removeDuplicates();
     return files;
 }

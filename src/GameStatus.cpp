@@ -629,7 +629,10 @@ void GameStatus::watchVrEnvironment()
     m_vrRefresh = new QTimer{this};
     m_vrRefresh->setSingleShot(true);
     m_vrRefresh->setInterval(500);
-    connect(m_vrRefresh, &QTimer::timeout, this, &GameStatus::invalidate);
+    connect(m_vrRefresh, &QTimer::timeout, this, [this] {
+        VrEnvironment::invalidate();
+        invalidate();
+    });
     const auto changed = [this] {
         // Runtimes create their registration on first run; keep watching the
         // parent directories so that shows up without a rescan.
