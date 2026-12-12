@@ -254,7 +254,7 @@ QString OptiScaler::configFileForGame(const Game *game) const
 
 bool OptiScaler::isInstalledForGame(const Game *game) const
 {
-    if (!game)
+    if (!game || isBusyForGame(game))
         return false;
 
     QSettings settings;
@@ -264,10 +264,21 @@ bool OptiScaler::isInstalledForGame(const Game *game) const
     if (!recorded.isEmpty() && QFileInfo::exists(recorded))
         return true;
 
+    QSettings otherSettings;
+    otherSettings.beginGroup("vrperfkit"_L1);
+    otherSettings.beginGroup(game->settingsId());
+    const auto vrPerfKitDll = otherSettings.value("installedDll"_L1).toString();
+    const auto vrPerfKitPath = vrPerfKitDll.isEmpty() ? QString{} : QFileInfo{vrPerfKitDll}.absoluteFilePath();
+
     const auto exes = acceptableInstallCandidates(game);
-    return std::any_of(exes.cbegin(), exes.cend(), [game](const auto &exe) {
+    return std::any_of(exes.cbegin(), exes.cend(), [game, &vrPerfKitPath](const auto &exe) {
         const auto dir = game->windowsBinaryDir(exe);
-        return QFileInfo::exists(dir + "/dxgi.dll"_L1) && QFileInfo::exists(dir + "/OptiScaler.ini"_L1);
+        const auto dll = dir + "/dxgi.dll"_L1;
+        if (!QFileInfo::exists(dll) || !QFileInfo::exists(dir + "/OptiScaler.ini"_L1))
+            return false;
+        if (!vrPerfKitPath.isEmpty() && QFileInfo{dll}.absoluteFilePath() == vrPerfKitPath)
+            return false;
+        return true;
     });
 }
 
@@ -474,6 +485,8 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
             backedUp.clear();
         };
 
+        // Evaluate before copyTree() creates OptiScaler.ini so createdIni reflects whether the user already had one.
+        const bool createdIni = !QFileInfo::exists(iniDest);
         QString error;
         if (!copyTree(extracted.path(), dir, alreadyOurs, &written, &backedUp, &error))
         {
@@ -482,7 +495,6 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
             return;
         }
 
-        const bool createdIni = !QFileInfo::exists(iniDest);
         if (!placeFile(sourceDll, dllDest, alreadyOurs, &written, &backedUp))
         {
             discardWritten();
@@ -576,6 +588,12 @@ void OptiScaler::uninstallMod(Game *game)
 
     if (files.isEmpty())
     {
+        QSettings otherSettings;
+        otherSettings.beginGroup("vrperfkit"_L1);
+        otherSettings.beginGroup(game->settingsId());
+        const auto vrPerfKitDll = otherSettings.value("installedDll"_L1).toString();
+        const auto vrPerfKitPath = vrPerfKitDll.isEmpty() ? QString{} : QFileInfo{vrPerfKitDll}.absoluteFilePath();
+
         for (const auto &exe : acceptableInstallCandidates(game))
         {
             const auto dir = game->windowsBinaryDir(exe);
@@ -583,20 +601,40 @@ void OptiScaler::uninstallMod(Game *game)
             const auto ini = dir + "/OptiScaler.ini"_L1;
             if (!QFileInfo::exists(dll) || !QFileInfo::exists(ini))
                 continue;
-            files << dll << ini;
+            if (!vrPerfKitPath.isEmpty() && QFileInfo{dll}.absoluteFilePath() == vrPerfKitPath)
+                continue;
+            files << ini << dll;
         }
     }
 
-    for (const auto &file : files)
+    // Remove the sentinel DLL last so a partial failure leaves isInstalledForGame() true for retry
+    // instead of stranding *.kaon-bak originals.
+    if (!recorded.isEmpty() && files.removeAll(recorded) > 0)
+        files << recorded;
+
+    QString failedFile;
+    QStringList remaining;
+    for (const auto &file : std::as_const(files))
     {
         if (file.isEmpty())
             continue;
         // A file the game already had is named beside it as *.kaon-bak. Put that back instead of deleting it.
+        if (!failedFile.isEmpty())
+        {
+            remaining << file;
+            continue;
+        }
         if (!restoreOrRemove(file))
         {
-            failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{file}.fileName()));
-            return;
+            failedFile = file;
+            remaining << file;
         }
+    }
+    if (!failedFile.isEmpty())
+    {
+        settings.setValue("installedFiles"_L1, remaining);
+        failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{failedFile}.fileName()));
+        return;
     }
 
     // Drop empty folders we created under the binary dir (e.g. D3D12_Optiscaler, Licenses).

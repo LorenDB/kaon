@@ -121,10 +121,23 @@ bool VrPerfKit::isInstalledForGame(const Game *game) const
     if (!recorded.isEmpty() && QFileInfo::exists(recorded))
         return true;
 
+    QSettings optiSettings;
+    optiSettings.beginGroup("optiscaler"_L1);
+    optiSettings.beginGroup(game->settingsId());
+    const auto optiDll = optiSettings.value("installedDll"_L1).toString();
+    const auto optiPath = optiDll.isEmpty() ? QString{} : QFileInfo{optiDll}.absoluteFilePath();
+
     const auto exes = acceptableInstallCandidates(game);
-    return std::any_of(exes.cbegin(), exes.cend(), [game](const auto &exe) {
+    return std::any_of(exes.cbegin(), exes.cend(), [game, &optiPath](const auto &exe) {
         const auto dir = game->windowsBinaryDir(exe);
-        return QFileInfo::exists(dir + "/dxgi.dll"_L1) && QFileInfo::exists(dir + "/vrperfkit.yml"_L1);
+        const auto dll = dir + "/dxgi.dll"_L1;
+        if (!QFileInfo::exists(dll) || !QFileInfo::exists(dir + "/vrperfkit.yml"_L1))
+            return false;
+        if (!optiPath.isEmpty() && QFileInfo{dll}.absoluteFilePath() == optiPath)
+            return false;
+        if (QFileInfo::exists(dir + "/OptiScaler.ini"_L1))
+            return false;
+        return true;
     });
 }
 
@@ -216,13 +229,25 @@ void VrPerfKit::installModImpl(Game *game, const Game::LaunchOption &exe)
     settings.beginGroup(game->settingsId());
     const auto recorded = settings.value("installedDll"_L1).toString();
     const auto recordedPath = recorded.isEmpty() ? QString{} : QFileInfo{recorded}.absoluteFilePath();
+    QSettings optiSettings;
+    optiSettings.beginGroup("optiscaler"_L1);
+    optiSettings.beginGroup(game->settingsId());
+    const auto optiDll = optiSettings.value("installedDll"_L1).toString();
+    const auto optiPath = optiDll.isEmpty() ? QString{} : QFileInfo{optiDll}.absoluteFilePath();
+    const auto dllAbs = QFileInfo{dllDest}.absoluteFilePath();
+
+    // OptiScaler also occupies dxgi.dll; check for it even when a leftover vrperfkit.yml exists.
+    if (QFileInfo::exists(dllDest) && recordedPath != dllDest &&
+        ((!optiPath.isEmpty() && optiPath == dllAbs) || QFileInfo::exists(dir + "/OptiScaler.ini"_L1)))
+    {
+        fail("%1 already has OptiScaler (also a dxgi.dll). Turn OptiScaler off for this game first."_L1.arg(exeName));
+        return;
+    }
     // A dxgi.dll with no config belongs to something else. Replacing it would break that tool.
     if (QFileInfo::exists(dllDest) && !QFileInfo::exists(ymlDest) && recordedPath != dllDest)
     {
-        const auto opti = QFileInfo::exists(dir + "/OptiScaler.ini"_L1);
-        fail(opti ? "%1 already has OptiScaler (also a dxgi.dll). Turn OptiScaler off for this game first."_L1.arg(exeName)
-                  : "%1 already has a dxgi.dll that isn't VR Performance Toolkit. Remove that file and try again."_L1.arg(
-                        exeName));
+        fail("%1 already has a dxgi.dll that isn't VR Performance Toolkit. Remove that file and try again."_L1.arg(
+            exeName));
         return;
     }
 
@@ -261,19 +286,26 @@ void VrPerfKit::uninstallMod(Game *game)
 
     if (!recorded.isEmpty())
     {
-        if (QFileInfo::exists(recorded) && !QFile::remove(recorded))
-        {
-            failUninstall("Couldn't remove dxgi.dll. Quit the game and try again."_L1);
-            return;
-        }
+        // Remove the config before the sentinel dxgi.dll so a failure leaves uninstall retryable.
         if (!createdYml.isEmpty() && QFileInfo::exists(createdYml) && !QFile::remove(createdYml))
         {
             failUninstall("Couldn't remove vrperfkit.yml. Quit the game and try again."_L1);
             return;
         }
+        if (QFileInfo::exists(recorded) && !QFile::remove(recorded))
+        {
+            failUninstall("Couldn't remove dxgi.dll. Quit the game and try again."_L1);
+            return;
+        }
     }
     else
     {
+        QSettings optiSettings;
+        optiSettings.beginGroup("optiscaler"_L1);
+        optiSettings.beginGroup(game->settingsId());
+        const auto optiDll = optiSettings.value("installedDll"_L1).toString();
+        const auto optiPath = optiDll.isEmpty() ? QString{} : QFileInfo{optiDll}.absoluteFilePath();
+
         for (const auto &exe : acceptableInstallCandidates(game))
         {
             const auto dir = game->windowsBinaryDir(exe);
@@ -281,7 +313,10 @@ void VrPerfKit::uninstallMod(Game *game)
             const auto yml = dir + "/vrperfkit.yml"_L1;
             if (!QFileInfo::exists(dll) || !QFileInfo::exists(yml))
                 continue;
-            if (!QFile::remove(dll) || !QFile::remove(yml))
+            if ((!optiPath.isEmpty() && QFileInfo{dll}.absoluteFilePath() == optiPath) ||
+                QFileInfo::exists(dir + "/OptiScaler.ini"_L1))
+                continue;
+            if (!QFile::remove(yml) || !QFile::remove(dll))
             {
                 failUninstall("Couldn't remove VR Performance Toolkit. Quit the game and try again."_L1);
                 return;
