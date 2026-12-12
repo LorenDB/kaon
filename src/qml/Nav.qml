@@ -70,7 +70,7 @@ QtObject {
     property string settledView: "library"
     property string view: "library" // library | game | modConfig | mods | settings | addGame
 
-    signal confirmRequested(string title, string text, string actionLabel, var onConfirm, bool danger)
+    signal confirmRequested(string title, string text, string actionLabel, var onConfirm, bool danger, var onCancel)
     signal installCustomUevrRequested
 
     function addGame() {
@@ -87,8 +87,8 @@ QtObject {
             view = "library";
     }
 
-    function confirm(title, text, actionLabel, onConfirm, danger) {
-        confirmRequested(title, text, actionLabel, onConfirm, danger === true);
+    function confirm(title, text, actionLabel, onConfirm, danger, onCancel) {
+        confirmRequested(title, text, actionLabel, onConfirm, danger === true, onCancel ?? null);
     }
 
     function goLibrary() {

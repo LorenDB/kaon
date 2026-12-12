@@ -60,6 +60,7 @@ Item {
 
         property string actionLabel
         property bool danger: false
+        property var onCancel: null
         property var onConfirm: null
 
         buttons: [
@@ -77,18 +78,28 @@ Item {
                 text: confirmDialog.actionLabel
 
                 onClicked: {
+                    const fn = confirmDialog.onConfirm;
+                    confirmDialog.onConfirm = null;
+                    confirmDialog.onCancel = null;
                     confirmDialog.close();
-                    if (confirmDialog.onConfirm)
-                        confirmDialog.onConfirm();
+                    if (fn)
+                        fn();
                 }
             }
         ]
 
         // Leave-settings stores where it was going on Nav. Clearing that on close covers Cancel and Escape.
         // callLater runs after a Leave button's onClicked, which reads pendingView before this wipes it.
-        onClosed: Qt.callLater(() => {
-            Nav.pendingView = "";
-        })
+        onClosed: {
+            const cancel = confirmDialog.onCancel;
+            confirmDialog.onConfirm = null;
+            confirmDialog.onCancel = null;
+            if (cancel)
+                cancel();
+            Qt.callLater(() => {
+                Nav.pendingView = "";
+            });
+        }
     }
 
     GlassDialog {
@@ -447,11 +458,17 @@ Item {
     }
 
     Connections {
-        function onConfirmRequested(title, text, actionLabel, onConfirm, danger) {
+        function onConfirmRequested(title, text, actionLabel, onConfirm, danger, onCancel) {
+            if (confirmDialog.onCancel) {
+                const prevCancel = confirmDialog.onCancel;
+                confirmDialog.onCancel = null;
+                prevCancel();
+            }
             confirmDialog.title = title;
             confirmDialog.text = text;
             confirmDialog.actionLabel = actionLabel;
             confirmDialog.onConfirm = onConfirm;
+            confirmDialog.onCancel = onCancel ?? null;
             confirmDialog.danger = danger;
             confirmDialog.open();
         }
@@ -461,6 +478,41 @@ Item {
         }
 
         target: Nav
+    }
+
+    // Hosted here rather than inside GameView's Loader so navigating away while a catalog download is
+    // in flight still handles or discards the temp file cleanly.
+    Connections {
+        function onProfileDownloadFailed(message) {
+            Nav.notify(message, "fail");
+        }
+
+        function onProfileReady(game, archive, file, hasDll) {
+            if (!game) {
+                UevrProfileCatalog.discardProfile(archive);
+                return;
+            }
+            const use = () => {
+                const preferred = GameStatus.preferredMod(game, GameStatus.revision);
+                const targetMod = preferred && preferred.supportsProfiles ? preferred : UEVR;
+                const err = targetMod.importProfile(game, file);
+                UevrProfileCatalog.discardProfile(archive);
+                if (err !== "")
+                    Nav.notify(err, "fail");
+                else
+                    Nav.notify("Imported profile for " + game.name);
+            };
+            const discard = () => UevrProfileCatalog.discardProfile(archive);
+            if (hasDll) {
+                Nav.confirm("Trust the plugins in this profile?",
+                            "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
+                            "Import anyway", use, true, discard);
+            } else {
+                use();
+            }
+        }
+
+        target: UevrProfileCatalog
     }
 
     Connections {

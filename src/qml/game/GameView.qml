@@ -126,7 +126,8 @@ Item {
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         contentHeight: body.y + body.height + Theme.notchClearance + 36
-        interactive: view.shown
+        enabled: !view.launching
+        interactive: view.shown && !view.launching
         opacity: 1 - lensView.shown
         visible: view.game !== null
 
@@ -485,17 +486,20 @@ Item {
 
                                             onClicked: {
                                                 const action = row.modelData.secondaryAction;
+                                                const key = row.modelData.key;
+                                                const targetGame = view.game;
                                                 if (action === "uninstall" || action === "repair") {
                                                     const name = row.modelData.title;
                                                     Nav.confirm(action === "repair" ? "Remove " + name + " from this game?" :
                                                                                       "Uninstall " + name
                                                                                       + " from this game?",
                                                                 "This takes it off this game. You can install it again.",
-                                                                action === "repair" ? "Remove" : "Uninstall", ()
-                                                                => GameStatus.runStep(view.game, row.modelData.key, true),
-                                                                true);
-                                                } else {
-                                                    GameStatus.runStep(view.game, row.modelData.key, true);
+                                                                action === "repair" ? "Remove" : "Uninstall", () => {
+                                                                    if (targetGame)
+                                                                        GameStatus.runStep(targetGame, key, true);
+                                                                }, true);
+                                                } else if (targetGame) {
+                                                    GameStatus.runStep(targetGame, key, true);
                                                 }
                                             }
                                         }
@@ -875,12 +879,16 @@ Item {
                         return UevrProfileCatalog.isDownloading(archive);
                     }
 
-                    function importProfile(url) {
-                        const err = view.cardMod.importProfile(view.game, url);
+                    function importProfile(url, targetGame, targetMod) {
+                        const g = targetGame ?? view.game;
+                        const m = targetMod ?? view.cardMod;
+                        if (!g || !m)
+                            return;
+                        const err = m.importProfile(g, url);
                         if (err !== "")
-                            Nav.notify(err);
+                            Nav.notify(err, "fail");
                         else
-                            Nav.notify("Imported profile for " + view.game.name);
+                            Nav.notify("Imported profile for " + g.name);
                     }
 
                     spacing: 8
@@ -944,7 +952,7 @@ Item {
                             onClicked: {
                                 const err = view.cardMod.installBundledProfile(view.game);
                                 if (err !== "")
-                                    Nav.notify(err);
+                                    Nav.notify(err, "fail");
                                 else
                                     Nav.notify("Installed the Avowed profile for " + view.game.name);
                             }
@@ -964,14 +972,20 @@ Item {
                             text: "Remove"
                             visible: profileSection.profileName !== ""
 
-                            onClicked: Nav.confirm("Remove the profile for " + view.game.name + "?",
-                                                   "This deletes the imported profile for this game.", "Remove", () => {
-                                                       const err = view.cardMod.removeProfile(view.game);
-                                                       if (err !== "")
-                                                           Nav.notify(err);
-                                                       else
-                                                           Nav.notify("Removed profile for " + view.game.name);
-                                                   }, true)
+                            onClicked: {
+                                const targetGame = view.game;
+                                const targetMod = view.cardMod;
+                                if (!targetGame || !targetMod)
+                                    return;
+                                Nav.confirm("Remove the profile for " + targetGame.name + "?",
+                                            "This deletes the imported profile for this game.", "Remove", () => {
+                                                const err = targetMod.removeProfile(targetGame);
+                                                if (err !== "")
+                                                    Nav.notify(err, "fail");
+                                                else
+                                                    Nav.notify("Removed profile for " + targetGame.name);
+                                            }, true);
+                            }
                         }
                     }
 
@@ -1034,32 +1048,6 @@ Item {
                         }
                     }
 
-                    Connections {
-                        function onProfileDownloadFailed(message) {
-                            Nav.notify(message, "fail");
-                        }
-
-                        function onProfileReady(game, archive, file, hasDll) {
-                            if (game !== view.game) {
-                                UevrProfileCatalog.discardProfile(archive);
-                                return;
-                            }
-                            const use = () => {
-                                profileSection.importProfile(file);
-                                UevrProfileCatalog.discardProfile(archive);
-                            };
-                            if (hasDll) {
-                                Nav.confirm("Trust the plugins in this profile?",
-                                            "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
-                                            "Import anyway", use, true);
-                            } else {
-                                use();
-                            }
-                        }
-
-                        target: UevrProfileCatalog
-                    }
-
                     FileDialog {
                         id: profilePicker
 
@@ -1069,12 +1057,17 @@ Item {
 
                         onAccepted: {
                             const url = selectedFile;
-                            if (view.cardMod.profileHasDll(url)) {
+                            const targetGame = view.game;
+                            const targetMod = view.cardMod;
+                            if (!targetGame || !targetMod)
+                                return;
+                            if (targetMod.profileHasDll(url)) {
                                 Nav.confirm("Trust the plugins in this profile?",
                                             "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
-                                            "Import anyway", () => profileSection.importProfile(url), true);
+                                            "Import anyway", () => profileSection.importProfile(url, targetGame, targetMod),
+                                            true);
                             } else {
-                                profileSection.importProfile(url);
+                                profileSection.importProfile(url, targetGame, targetMod);
                             }
                         }
                     }
@@ -1163,15 +1156,21 @@ Item {
                                 icon: "trash"
                                 small: true
 
-                                onClicked: Nav.confirm("Remove " + pluginRow.modelData + "?",
-                                                       "This deletes the plugin from this game.", "Remove", () => {
-                                                           const err = view.cardMod.removePlugin(view.game,
-                                                                                                 pluginRow.modelData);
-                                                           if (err !== "")
-                                                               Nav.notify(err);
-                                                           else
-                                                               Nav.notify("Removed " + pluginRow.modelData);
-                                                       }, true)
+                                onClicked: {
+                                    const pluginName = pluginRow.modelData;
+                                    const targetGame = view.game;
+                                    const targetMod = view.cardMod;
+                                    if (!targetGame || !targetMod)
+                                        return;
+                                    Nav.confirm("Remove " + pluginName + "?",
+                                                "This deletes the plugin from this game.", "Remove", () => {
+                                                    const err = targetMod.removePlugin(targetGame, pluginName);
+                                                    if (err !== "")
+                                                        Nav.notify(err, "fail");
+                                                    else
+                                                        Nav.notify("Removed " + pluginName);
+                                                }, true);
+                                }
                             }
                         }
                     }
@@ -1195,7 +1194,7 @@ Item {
                         onAccepted: {
                             const err = view.cardMod.installPlugin(view.game, selectedFile);
                             if (err !== "")
-                                Nav.notify(err);
+                                Nav.notify(err, "fail");
                             else
                                 Nav.notify("Installed " + decodeURIComponent(String(selectedFile).split("/").pop()));
                         }
@@ -1207,6 +1206,7 @@ Item {
 
     // ------------------------------------------------------------ the way back, which never scrolls away
     BackBar {
+        enabled: !view.launching
         led: Theme.led(view.group)
         opacity: 1 - lensView.shown
         raised: pageFlick.contentY > titleBlock.y - 8
