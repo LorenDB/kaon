@@ -16,6 +16,7 @@
 #include "Aptabase.h"
 #include "GameStatus.h"
 #include "LaunchOptions.h"
+#include "Launcher.h"
 #include "Wine.h"
 
 Q_LOGGING_CATEGORY(CustomGameLog, "custom")
@@ -269,6 +270,9 @@ void CustomGames::deleteGame(Game *game)
     const auto id = game->id();
     const auto cg = dynamic_cast<CustomGame *>(game);
     const auto exe = cg ? cg->executable() : QString{};
+
+    if (Launcher::instance()->game() == game)
+        Launcher::instance()->stop();
 
     const auto idx = m_games.indexOf(game);
     beginRemoveRows({}, idx, idx);

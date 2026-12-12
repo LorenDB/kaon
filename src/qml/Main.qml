@@ -50,10 +50,10 @@ ApplicationWindow {
         }
         if (Nav.notice !== "")
             return Nav.notice;
-        if (Launcher.game !== root.game) {
+        if (Launcher.game && Launcher.game !== root.game) {
             if (Launcher.phase === Launcher.WaitingForGame)
                 return "Waiting for " + Launcher.game.name + " to start";
-            if (Launcher.phase === Launcher.Countdown) {
+            if (Launcher.phase === Launcher.Countdown && Launcher.mod) {
                 return Launcher.autoAttach ? "Injecting " + Launcher.mod.name + " into " + Launcher.game.name + " in "
                                              + Launcher.remaining + " s" : "Opening " + Launcher.mod.name + " for "
                                              + Launcher.game.name + " in " + Launcher.remaining + " s";
@@ -461,6 +461,16 @@ ApplicationWindow {
                 }
             }
 
+            MouseArea {
+                anchors.fill: parent
+                cursorShape: Qt.IBeamCursor
+
+                onClicked: mouse => {
+                    search.forceActiveFocus();
+                    search.cursorPosition = mouse.x < search.x ? 0 : search.text.length;
+                }
+            }
+
             Icon {
                 anchors.left: parent.left
                 anchors.leftMargin: 14
@@ -485,11 +495,12 @@ ApplicationWindow {
                 }
 
                 activeFocusOnTab: true
+                anchors.bottom: parent.bottom
                 anchors.left: parent.left
                 anchors.leftMargin: 40
                 anchors.right: clearButton.visible ? clearButton.left : parent.right
                 anchors.rightMargin: clearButton.visible ? 4 : 14
-                anchors.verticalCenter: parent.verticalCenter
+                anchors.top: parent.top
                 clip: true
                 color: Theme.ink
                 font.family: Theme.font
@@ -498,6 +509,7 @@ ApplicationWindow {
                 selectByMouse: true
                 selectedTextColor: Theme.shell
                 selectionColor: Theme.ink
+                verticalAlignment: TextInput.AlignVCenter
 
                 Component.onCompleted: applySearch()
                 Keys.onEscapePressed: {
@@ -516,6 +528,7 @@ ApplicationWindow {
                 }
 
                 VText {
+                    anchors.verticalCenter: parent.verticalCenter
                     color: Theme.inkMuted
                     font.pixelSize: 13
                     text: "Search games"
