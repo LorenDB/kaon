@@ -9,12 +9,12 @@ GameExecutablePickerModel::GameExecutablePickerModel(Mod *mod,
                                                      std::function<void(Game::LaunchOption)> callback)
     : QAbstractListModel{mod},
       m_mod{mod},
-      m_game{game},
+      m_gameName{game ? game->name() : QString{}},
       m_availableLaunchOptions{options},
       m_callback{callback}
 {
     // Worked out now: a rescan can delete the game while the dialog is still open
-    const QDir root{game->installDir()};
+    const QDir root{game ? game->installDir() : QString{}};
     for (const auto &exe : options)
     {
         // Two launch options often share a file name and differ only in the folder
@@ -54,8 +54,11 @@ QHash<int, QByteArray> GameExecutablePickerModel::roleNames() const
 
 void GameExecutablePickerModel::select(int index)
 {
-    if (index >= 0 && index < m_availableLaunchOptions.size())
-        m_callback(m_availableLaunchOptions.at(index));
+    if (!m_callback || index < 0 || index >= m_availableLaunchOptions.size())
+        return;
+    auto callback = std::move(m_callback);
+    m_callback = {};
+    callback(m_availableLaunchOptions.at(index));
 }
 
 void GameExecutablePickerModel::destroySelf()

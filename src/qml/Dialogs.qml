@@ -200,7 +200,7 @@ Item {
         property int choice: 0
         property GameExecutablePickerModel model: null
 
-        text: model ? model.game.name + " has more than one executable. Pick the one the mod should go into." : ""
+        text: model ? model.gameName + " has more than one executable. Pick the one the mod should go into." : ""
         title: "Choose an executable"
 
         buttons: [
@@ -217,6 +217,8 @@ Item {
 
                 onClicked: {
                     const m = exeDialog.model;
+                    if (!m)
+                        return;
                     exeDialog.model = null;
                     m.select(exeDialog.choice);
                     m.destroySelf();
@@ -513,6 +515,8 @@ Item {
         }
 
         function onChooseExecutable(model: GameExecutablePickerModel) {
+            if (exeDialog.model && exeDialog.model !== model)
+                exeDialog.model.destroySelf();
             exeDialog.choice = 0;
             exeDialog.model = model;
             exeDialog.open();

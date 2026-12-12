@@ -12,7 +12,7 @@ class GameExecutablePickerModel : public QAbstractListModel
     QML_ELEMENT
     QML_UNCREATABLE("Can only be created with data from C++ side")
 
-    Q_PROPERTY(Game *game MEMBER m_game CONSTANT FINAL)
+    Q_PROPERTY(QString gameName MEMBER m_gameName CONSTANT FINAL)
 
 public:
     // options are the executables to choose between, already without the ones that would make no difference
@@ -30,7 +30,7 @@ public:
 
 private:
     Mod *m_mod;
-    Game *m_game;
+    QString m_gameName;
     QList<Game::LaunchOption> m_availableLaunchOptions;
     // What each of them is called in the dialog
     QStringList m_labels;
