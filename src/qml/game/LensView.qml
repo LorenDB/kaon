@@ -7,7 +7,9 @@ import dev.lorendb.kaon
 Item {
     id: lens
 
-    readonly property real d: Math.min(height * 0.62, width * 0.36)
+    readonly property real d: Math.min(height * 0.62, width * 0.36, Math.max(80, height - infoCol.height
+                                                                             - Theme.notchClearance - 42))
+    readonly property real eyeTop: Math.max(14, (height - infoCol.height - Theme.notchClearance - d - 20) / 2)
     property Game game
     readonly property real gap: d * 0.12
     property real px: 0
@@ -42,7 +44,7 @@ Item {
     }
 
     MouseArea {
-        acceptedButtons: Qt.NoButton
+        acceptedButtons: Qt.AllButtons
         anchors.fill: parent
         hoverEnabled: true
 
@@ -54,6 +56,7 @@ Item {
             lens.px = Math.max(-1, Math.min(1, mouse.x / width * 2 - 1));
             lens.py = Math.max(-1, Math.min(1, mouse.y / height * 2 - 1));
         }
+        onWheel: wheel => wheel.accepted = true
     }
 
     Repeater {
@@ -70,7 +73,7 @@ Item {
             height: lens.d
             width: lens.d
             x: lens.width / 2 - lens.d / 2 + side * (lens.d / 2 + lens.gap / 2) * split + lens.px * 10
-            y: (lens.height - lens.d) / 2 - 44 + lens.py * 6
+            y: lens.eyeTop + lens.py * 6
 
             transform: [
                 Rotation {
@@ -120,10 +123,12 @@ Item {
     }
 
     Column {
+        id: infoCol
+
         anchors.horizontalCenter: parent.horizontalCenter
         spacing: 10
         width: Math.min(lens.width - 40, 560)
-        y: (lens.height + lens.d) / 2 - 44 + 22
+        y: Math.min(lens.height - Theme.notchClearance - height - 12, lens.eyeTop + lens.d + 18)
 
         VText {
             font.pixelSize: 16
