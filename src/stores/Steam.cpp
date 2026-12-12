@@ -15,6 +15,7 @@
 #include <QSysInfo>
 #include <QTimer>
 #include <QVariant>
+#include <QtConcurrentRun>
 
 #include <algorithm>
 #include <optional>
@@ -615,7 +616,7 @@ namespace
                 return entry.second && QString::fromStdString(entry.first).compare(name, Qt::CaseInsensitive) == 0;
             });
             if (child == node->childs.cend())
-                return false;
+                return true;
             node = child->second.get();
         }
 
@@ -707,6 +708,7 @@ public:
         qCDebug(SteamLog) << "Creating game:" << steamId;
 
         m_id = steamId;
+        m_steamRoot = steamRoot;
         m_flatpakAppId = flatpakAppId;
         m_canLaunch = true;
         m_canOpenSettings = true;
@@ -915,12 +917,12 @@ public:
                         {
                             const auto &logoId = kv.stringValue;
 
-                            // We prefer to use the .jpg but will fall back to the .ico if the .jpg is available
+                            // We prefer to use the .jpg but will fall back to the .ico if the .jpg is unavailable
                             if (QFileInfo fi{u"%1/appcache/librarycache/%2/%3.jpg"_s.arg(steamRoot, m_id, logoId)};
                                 fi.exists())
                                 m_icon = "file://"_L1 + fi.absoluteFilePath();
                             else if (QFileInfo fi{u"%1/steam/games/%2.ico"_s.arg(steamRoot, logoId)};
-                                     fi.exists() && !m_icon.isEmpty())
+                                     fi.exists() && m_icon.isEmpty())
                                 m_icon = "file://"_L1 + fi.absoluteFilePath();
                         }
                         else if ((kv.key == "openvrsupport"_L1 || kv.key == "openxrsupport"_L1) &&
@@ -976,7 +978,11 @@ public:
             qCWarning(SteamLog) << "Could not launch" << m_id << "through Flatpak Steam";
     }
 
+    QString steamRoot() const { return m_steamRoot; }
+
 private:
+    QString m_steamRoot;
+
     void findPrefix(const QString &steamRoot,
                     const QString &steamDrive,
                     const QStringList &libraries,
@@ -1249,7 +1255,10 @@ std::optional<QString> Steam::launchOptions(const Game *game)
 {
     if (!game || game->store() != Game::Store::Steam)
         return std::nullopt;
-    const auto install = std::find_if(m_installs.cbegin(), m_installs.cend(), [game](const Install &candidate) {
+    const auto *steamGame = dynamic_cast<const SteamGame *>(game);
+    const auto install = std::find_if(m_installs.cbegin(), m_installs.cend(), [game, steamGame](const Install &candidate) {
+        if (steamGame && !steamGame->steamRoot().isEmpty())
+            return candidate.path == steamGame->steamRoot();
         return candidate.flatpakAppId == game->flatpakAppId();
     });
     if (install == m_installs.cend())
@@ -1286,13 +1295,18 @@ void Steam::watchLocalConfig(const QString &file)
         connect(m_configChanged, &QTimer::timeout, this, [this] {
             // Steam rewrites the file for every setting it keeps there. Only the launch options are news here.
             bool changed = false;
-            for (auto &config : m_localConfigs)
+            for (auto it = m_localConfigs.begin(); it != m_localConfigs.end(); ++it)
             {
-                const QFileInfo info{config.file};
-                LocalConfig now{config.file, info.lastModified(), info.size(), false, {}};
+                const auto latest = newestLocalConfig(it.key());
+                const auto target = latest.isEmpty() ? it.value().file : latest;
+                if (target != it.value().file)
+                    watchLocalConfig(target);
+                const QFileInfo info{target};
+                LocalConfig now{target, info.lastModified(), info.size(), false, {}};
                 now.readable = readLaunchOptions(now.file, now.launchOptions);
-                changed = changed || now.readable != config.readable || now.launchOptions != config.launchOptions;
-                config = now;
+                changed = changed || now.file != it.value().file || now.readable != it.value().readable ||
+                          now.launchOptions != it.value().launchOptions;
+                it.value() = now;
             }
             if (changed)
                 emit launchOptionsChanged();
@@ -1313,7 +1327,11 @@ void Steam::watchLocalConfig(const QString &file)
         return;
     m_watchedConfigs << file;
     m_configWatcher->addPath(file);
-    m_configWatcher->addPath(QFileInfo{file}.absolutePath());
+    const auto configDir = QFileInfo{file}.absolutePath();
+    m_configWatcher->addPath(configDir);
+    if (const auto userdataDir = QDir::cleanPath(configDir + "/../.."_L1);
+        QFileInfo{userdataDir}.isDir() && !m_configWatcher->directories().contains(userdataDir))
+        m_configWatcher->addPath(userdataDir);
 }
 
 void Steam::prepareScan()
@@ -1466,7 +1484,7 @@ void Steam::onLibraryChanged(const QString &path)
 
 void Steam::refreshLibrary()
 {
-    if (scanning())
+    if (scanning() || m_libraryChecking)
     {
         m_libraryRefresh->start();
         return;
@@ -1484,27 +1502,42 @@ void Steam::refreshLibrary()
     if (!m_libraryDirty)
         return;
     m_libraryDirty = false;
+    m_libraryChecking = true;
 
-    QList<Manifest> installed;
-    QDateTime appInfoMtime;
-    for (const auto &install : std::as_const(m_installs))
-    {
-        const auto scanned = scanSteamClient(install.path, install.flatpakAppId, install.name, false);
-        installed += scanned.manifests;
-        if (scanned.appInfoMtime > appInfoMtime)
-            appInfoMtime = scanned.appInfoMtime;
-    }
-    QStringList signatures;
-    for (const auto &manifest : installed)
-        signatures << manifestSignature(manifest);
-    signatures.sort();
-    const auto signature = signatures.join(QChar{0x1e});
-    // A game can be on disk before its launch config lands in appinfo.vdf. Reload once that file moves.
-    const bool appInfoArrived = m_waitForAppInfo && appInfoMtime.isValid() && appInfoMtime != m_appInfoMtime;
-    if (signature != m_librarySignature || appInfoArrived)
-        scanStore();
-    else if (m_libraryDirty)
-        m_libraryRefresh->start();
+    const auto installs = m_installs;
+    const auto expectedSignature = m_librarySignature;
+    const auto waitForAppInfo = m_waitForAppInfo;
+    const auto previousAppInfoMtime = m_appInfoMtime;
+    // Probe manifests off the UI thread so large Steam libraries never stall the interface.
+    (void)QtConcurrent::run([this, installs, expectedSignature, waitForAppInfo, previousAppInfoMtime] {
+        QList<Manifest> installed;
+        QDateTime appInfoMtime;
+        for (const auto &install : installs)
+        {
+            const auto scanned = scanSteamClient(install.path, install.flatpakAppId, install.name, false);
+            installed += scanned.manifests;
+            if (scanned.appInfoMtime > appInfoMtime)
+                appInfoMtime = scanned.appInfoMtime;
+        }
+        QStringList signatures;
+        for (const auto &manifest : installed)
+            signatures << manifestSignature(manifest);
+        signatures.sort();
+        const auto signature = signatures.join(QChar{0x1e});
+        // A game can be on disk before its launch config lands in appinfo.vdf. Reload once that file moves.
+        const bool appInfoArrived = waitForAppInfo && appInfoMtime.isValid() && appInfoMtime != previousAppInfoMtime;
+        const bool needsRescan = signature != expectedSignature || appInfoArrived;
+        QMetaObject::invokeMethod(
+            this,
+            [this, needsRescan] {
+                m_libraryChecking = false;
+                if (needsRescan)
+                    scanStore();
+                else if (m_libraryDirty)
+                    m_libraryRefresh->start();
+            },
+            Qt::QueuedConnection);
+    });
 }
 
 #include "Steam.moc"

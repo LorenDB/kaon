@@ -91,6 +91,7 @@ private:
     QFileSystemWatcher *m_libraryWatcher = nullptr;
     QTimer *m_libraryRefresh = nullptr;
     bool m_libraryDirty = false;
+    bool m_libraryChecking = false;
     bool m_waitForAppInfo = false;
     bool m_scannedWaitForAppInfo = false;
     QString m_librarySignature;
