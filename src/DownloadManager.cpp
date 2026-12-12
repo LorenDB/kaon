@@ -16,10 +16,15 @@
 Q_LOGGING_CATEGORY(DownloadLog, "download")
 
 DownloadManager::DownloadManager(QObject *parent)
-    : QObject{parent}
+    : QObject{parent},
+      m_manager{new QNetworkAccessManager{this}}
 {
+    m_manager->setAutoDeleteReplies(true);
+    // Downloads run one after another. One that stalls must not hold up everything queued behind it.
+    m_manager->setTransferTimeout(30000);
+
     connect(this, &DownloadManager::newDownloadEnqueued, this, [this] {
-        if (!m_downloading)
+        if (!m_downloading && !m_draining)
             downloadNextInQueue();
     });
 }
@@ -157,83 +162,96 @@ void DownloadManager::finishCurrent()
 
 void DownloadManager::downloadNextInQueue()
 {
-    const auto download = m_queue.dequeue();
-    if (download.satisfyLocally && download.satisfyLocally())
-    {
-        download.finallyCallback();
-        if (!m_queue.empty())
-            downloadNextInQueue();
-        else if (m_downloading)
-            finishCurrent();
+    if (m_draining)
         return;
-    }
+    m_draining = true;
 
-    m_downloading = true;
-    emit downloadingChanged();
-
-    m_currentDownloadName = download.prettyName;
-    // The downloads people start are the ones that report a failure to them
-    m_background = !download.notifyOnFailure;
-    emit currentDownloadNameChanged();
-    setProgress(-1);
-
-    auto request = download.request;
-    if (download.prepare)
-        download.prepare(request);
-    GitHub::instance()->prepare(request);
-
-    // A known limit or a rejected token. Asking again would get the same answer and can extend the block.
-    if (const auto reason = GitHub::instance()->deferReason(request.url()); !reason.isEmpty())
+    while (!m_queue.empty())
     {
-        qCInfo(DownloadLog).noquote() << "Skipping" << download.prettyName << ":" << reason;
-        if (download.notifyOnFailure)
-            emit downloadFailed(download.prettyName);
-        download.failureCallback(QNetworkReply::ContentAccessDenied, reason);
-        download.finallyCallback();
-        finishCurrent();
-        return;
-    }
-
-    static QNetworkAccessManager manager;
-    manager.setAutoDeleteReplies(true);
-    // Downloads run one after another. One that stalls must not hold up everything queued behind it.
-    manager.setTransferTimeout(30000);
-
-    auto reply = manager.get(request);
-    connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
-        // Whole percents are all the status line shows
-        setProgress(total > 0 ? qRound(100.0 * received / total) / 100.0 : -1);
-    });
-    connect(reply, &QNetworkReply::finished, reply, [=, this] {
-        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        // 304 has no body. Qt sometimes reports that as a transport error, which would discard a list that is still
-        // current and ask for it again on the next launch.
-        const bool notModified = status == 304;
-        // Some answers carry an error document with a transport error left unset. That document must not be saved
-        // over a release list, and it must not end the process.
-        if (!notModified && (reply->error() != QNetworkReply::NoError || status >= 400))
+        const auto download = m_queue.dequeue();
+        if (download.satisfyLocally && download.satisfyLocally())
         {
-            const auto body = reply->readAll();
-            auto message = GitHub::instance()->observe(reply, body);
-            if (message.isEmpty())
-            {
-                message = reply->error() != QNetworkReply::NoError ?
-                              reply->errorString() :
-                              "The server answered HTTP %1"_L1.arg(QString::number(status));
-            }
-            qCDebug(DownloadLog) << "Download error:" << message;
+            if (download.finallyCallback)
+                download.finallyCallback();
+            continue;
+        }
+
+        if (!m_downloading)
+        {
+            m_downloading = true;
+            emit downloadingChanged();
+        }
+
+        m_currentDownloadName = download.prettyName;
+        // The downloads people start are the ones that report a failure to them
+        m_background = !download.notifyOnFailure;
+        emit currentDownloadNameChanged();
+        setProgress(-1);
+
+        auto request = download.request;
+        if (download.prepare)
+            download.prepare(request);
+        GitHub::instance()->prepare(request);
+
+        // A known limit or a rejected token. Asking again would get the same answer and can extend the block.
+        if (const auto reason = GitHub::instance()->deferReason(request.url()); !reason.isEmpty())
+        {
+            qCInfo(DownloadLog).noquote() << "Skipping" << download.prettyName << ":" << reason;
             if (download.notifyOnFailure)
                 emit downloadFailed(download.prettyName);
-            download.failureCallback(
-                reply->error() != QNetworkReply::NoError ? reply->error() : QNetworkReply::ContentAccessDenied, message);
+            if (download.failureCallback)
+                download.failureCallback(QNetworkReply::ContentAccessDenied, reason);
+            if (download.finallyCallback)
+                download.finallyCallback();
+            continue;
         }
-        else
-        {
-            GitHub::instance()->observe(reply, {});
-            const auto data = notModified ? QByteArray{} : reply->readAll();
-            download.successCallback(reply, data);
-        }
-        download.finallyCallback();
+
+        m_draining = false;
+        auto reply = m_manager->get(request);
+        connect(reply, &QNetworkReply::downloadProgress, this, [this](qint64 received, qint64 total) {
+            // Whole percents are all the status line shows
+            setProgress(total > 0 ? qRound(100.0 * received / total) / 100.0 : -1);
+        });
+        connect(reply, &QNetworkReply::finished, reply, [=, this] {
+            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+            // 304 has no body. Qt sometimes reports that as a transport error, which would discard a list that is still
+            // current and ask for it again on the next launch.
+            const bool notModified = status == 304;
+            // Some answers carry an error document with a transport error left unset. That document must not be saved
+            // over a release list, and it must not end the process.
+            if (!notModified && (reply->error() != QNetworkReply::NoError || status >= 400))
+            {
+                const auto body = reply->readAll();
+                auto message = GitHub::instance()->observe(reply, body);
+                if (message.isEmpty())
+                {
+                    message = reply->error() != QNetworkReply::NoError ?
+                                  reply->errorString() :
+                                  "The server answered HTTP %1"_L1.arg(QString::number(status));
+                }
+                qCDebug(DownloadLog) << "Download error:" << message;
+                if (download.notifyOnFailure)
+                    emit downloadFailed(download.prettyName);
+                if (download.failureCallback)
+                    download.failureCallback(
+                        reply->error() != QNetworkReply::NoError ? reply->error() : QNetworkReply::ContentAccessDenied,
+                        message);
+            }
+            else
+            {
+                GitHub::instance()->observe(reply, {});
+                const auto data = notModified ? QByteArray{} : reply->readAll();
+                if (download.successCallback)
+                    download.successCallback(reply, data);
+            }
+            if (download.finallyCallback)
+                download.finallyCallback();
+            finishCurrent();
+        });
+        return;
+    }
+
+    m_draining = false;
+    if (m_downloading)
         finishCurrent();
-    });
 }

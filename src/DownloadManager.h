@@ -5,6 +5,8 @@
 #include <QQmlEngine>
 #include <QQueue>
 
+class QNetworkAccessManager;
+
 class DownloadManager : public QObject
 {
     Q_OBJECT
@@ -81,7 +83,9 @@ private:
     void enqueueDownload(const Download &download);
 
     QQueue<Download> m_queue;
+    QNetworkAccessManager *m_manager{nullptr};
     bool m_downloading{false};
+    bool m_draining{false};
     QString m_currentDownloadName;
     bool m_background{false};
     qreal m_progress{-1};
