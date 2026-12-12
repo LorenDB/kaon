@@ -283,10 +283,10 @@ namespace
         auto *sym = dlsym(RTLD_DEFAULT, "eglGetProcAddress");
         if (sym == nullptr)
         {
-            // Qt has usually loaded EGL already. If it has not, open it for
+            // Qt has usually loaded EGL already. If it has not, open it once for
             // the rest of the process; the binding needs the pointer to stay
             // valid for the session.
-            void *lib = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+            static void *lib = dlopen("libEGL.so.1", RTLD_LAZY | RTLD_LOCAL);
             if (lib != nullptr)
                 sym = dlsym(lib, "eglGetProcAddress");
         }
@@ -298,8 +298,8 @@ namespace
     {
         if (x11Display == nullptr || glxContext == nullptr)
             return false;
-        void *gl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
-        void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
+        static void *gl = dlopen("libGL.so.1", RTLD_LAZY | RTLD_LOCAL);
+        static void *x11 = dlopen("libX11.so.6", RTLD_LAZY | RTLD_LOCAL);
         if (gl == nullptr || x11 == nullptr)
             return false;
         auto queryContext = reinterpret_cast<int (*)(void *, void *, int, int *)>(dlsym(gl, "glXQueryContext"));
@@ -313,13 +313,16 @@ namespace
             return false;
 
         constexpr int GLX_VISUAL_ID_VALUE = 0x800B;
+        constexpr int GLX_SCREEN_VALUE = 0x800C;
         constexpr int GLX_FBCONFIG_ID_VALUE = 0x8013;
         int fbId = 0;
         if (queryContext(x11Display, glxContext, GLX_FBCONFIG_ID_VALUE, &fbId) != 0 || fbId == 0)
             return false;
+        int screen = defaultScreen(x11Display);
+        queryContext(x11Display, glxContext, GLX_SCREEN_VALUE, &screen);
         const int attribs[] = {GLX_FBCONFIG_ID_VALUE, fbId, 0};
         int count = 0;
-        void **configs = chooseConfig(x11Display, defaultScreen(x11Display), attribs, &count);
+        void **configs = chooseConfig(x11Display, screen, attribs, &count);
         if (configs == nullptr || count < 1)
             return false;
         int visual = 0;
@@ -424,7 +427,10 @@ struct OpenXrLoop
     struct Pointer
     {
         bool down = false;
+        int activeHand = -1;
+        int dragHand = -1;
         QPointF last{-1, -1};
+        QPointF lastHandPos[2] = {{-1, -1}, {-1, -1}};
         qint64 lastScrollMs = 0;
     } pointer;
 
@@ -1134,7 +1140,16 @@ struct OpenXrLoop
         return true;
     }
 
-    std::optional<QPointF> hitQuad(const XrPosef &aim) const
+    void releasePointer()
+    {
+        if (!pointer.down)
+            return;
+        self->queueButton(pointer.last, false);
+        pointer.down = false;
+        pointer.dragHand = -1;
+    }
+
+    std::optional<QPointF> hitQuad(const XrPosef &aim, bool clampToQuad = false) const
     {
         if (imageW <= 0 || imageH <= 0 || windowSize.width() <= 0 || windowSize.height() <= 0)
             return std::nullopt;
@@ -1142,28 +1157,35 @@ struct OpenXrLoop
         const Vec3 center{quadPose.position.x, quadPose.position.y, quadPose.position.z};
         const Vec3 axisX = rotate(ori, {1, 0, 0});
         const Vec3 axisY = rotate(ori, {0, 1, 0});
-        // +Z is the face Monado draws. The pointer ray still comes from the viewer.
+        // +Z is the face Monado draws. The pointer ray must hit it from the front (denom < 0).
         const Vec3 normal = rotate(ori, {0, 0, 1});
         const float quadHeight = kQuadWidthM * (static_cast<float>(imageH) / static_cast<float>(imageW));
         const Vec3 origin{aim.position.x, aim.position.y, aim.position.z};
         const Vec3 dir = rotate(aim.orientation, {0, 0, -1});
         const float denom = dot(dir, normal);
-        if (std::fabs(denom) < 1e-5f)
+        if (denom >= -1e-5f)
             return std::nullopt;
         const float t = dot(center - origin, normal) / denom;
         if (t < 0)
             return std::nullopt;
         const Vec3 rel = origin + dir * t - center;
-        const float lx = dot(rel, axisX);
-        const float ly = dot(rel, axisY);
-        if (std::fabs(lx) > kQuadWidthM * 0.5f || std::fabs(ly) > quadHeight * 0.5f)
+        float lx = dot(rel, axisX);
+        float ly = dot(rel, axisY);
+        const float halfW = kQuadWidthM * 0.5f;
+        const float halfH = quadHeight * 0.5f;
+        if (!clampToQuad && (std::fabs(lx) > halfW || std::fabs(ly) > halfH))
             return std::nullopt;
+        lx = std::clamp(lx, -halfW, halfW);
+        ly = std::clamp(ly, -halfH, halfH);
         // Facing the +Z side, +X is to the viewer's right and +Y is up.
         const float u = 0.5f + lx / kQuadWidthM;
         const float v = 0.5f - ly / quadHeight;
         const float scale = static_cast<float>(imageW) / static_cast<float>(windowSize.width());
-        return QPointF{static_cast<qreal>((u * static_cast<float>(imageW)) / scale),
-                       static_cast<qreal>((v * static_cast<float>(imageH)) / scale)};
+        const qreal px =
+            std::clamp(static_cast<qreal>((u * static_cast<float>(imageW)) / scale), 0.0, qreal(windowSize.width() - 1));
+        const qreal py =
+            std::clamp(static_cast<qreal>((v * static_cast<float>(imageH)) / scale), 0.0, qreal(windowSize.height() - 1));
+        return QPointF{px, py};
     }
 
     void pollInput(XrTime time)
@@ -1179,9 +1201,12 @@ struct OpenXrLoop
 
         struct Hand
         {
+            bool poseValid = false;
             bool hit = false;
             bool select = false;
+            bool moved = false;
             float scroll = 0;
+            XrPosef pose{{0, 0, 0, 1}, {0, 0, 0}};
             QPointF pos;
         } hands[2];
 
@@ -1199,10 +1224,15 @@ struct OpenXrLoop
             const auto valid = XR_SPACE_LOCATION_POSITION_VALID_BIT | XR_SPACE_LOCATION_ORIENTATION_VALID_BIT;
             if ((location.locationFlags & valid) != valid)
                 continue;
+            hands[i].poseValid = true;
+            hands[i].pose = location.pose;
             if (auto hit = hitQuad(location.pose))
             {
                 hands[i].hit = true;
                 hands[i].pos = *hit;
+                if (pointer.lastHandPos[i].x() >= 0)
+                    hands[i].moved = (hands[i].pos - pointer.lastHandPos[i]).manhattanLength() > 1.5;
+                pointer.lastHandPos[i] = hands[i].pos;
             }
 
             get.action = clickAction;
@@ -1220,26 +1250,54 @@ struct OpenXrLoop
                 hands[i].scroll = stick.currentState.y;
         }
 
+        // While dragging, stay locked to the dragging hand and clamp rays that stray slightly off the quad.
+        if (pointer.down && pointer.dragHand >= 0)
+        {
+            auto &drag = hands[pointer.dragHand];
+            if (drag.select && drag.poseValid)
+            {
+                if (auto clamped = drag.hit ? std::optional{drag.pos} : hitQuad(drag.pose, true))
+                {
+                    if (pointer.last != *clamped)
+                    {
+                        pointer.last = *clamped;
+                        self->queueMove(*clamped);
+                    }
+                    return;
+                }
+            }
+            releasePointer();
+        }
+
         int hand = -1;
         for (int i = 0; i < 2 && hand < 0; ++i)
         {
             if (hands[i].hit && hands[i].select)
                 hand = i;
         }
+        if (hand < 0)
+        {
+            for (int i = 0; i < 2; ++i)
+            {
+                if (hands[i].hit && hands[i].moved)
+                {
+                    hand = i;
+                    break;
+                }
+            }
+        }
+        if (hand < 0 && pointer.activeHand >= 0 && hands[pointer.activeHand].hit)
+            hand = pointer.activeHand;
         for (int i = 0; i < 2 && hand < 0; ++i)
         {
             if (hands[i].hit)
                 hand = i;
         }
 
-        if (pointer.down && (hand < 0 || !hands[hand].select))
-        {
-            self->queueButton(pointer.last, false);
-            pointer.down = false;
-        }
         if (hand < 0)
             return;
 
+        pointer.activeHand = hand;
         if (pointer.last != hands[hand].pos)
         {
             pointer.last = hands[hand].pos;
@@ -1248,6 +1306,7 @@ struct OpenXrLoop
         if (hands[hand].select && !pointer.down)
         {
             pointer.down = true;
+            pointer.dragHand = hand;
             self->queueButton(hands[hand].pos, true);
         }
         if (std::fabs(hands[hand].scroll) >= kScrollDeadzone)
@@ -1377,9 +1436,13 @@ struct OpenXrLoop
         if (!pollEvents())
             return false;
         if (self->m_stop)
+        {
+            releasePointer();
             return true;
+        }
         if (!sessionRunning)
         {
+            releasePointer();
             QThread::msleep(10);
             return true;
         }
@@ -1398,6 +1461,8 @@ struct OpenXrLoop
         XrCompositionLayerQuad beamLayer[2];
         const XrCompositionLayerBaseHeader *layers[3];
         uint32_t layerCount = 0;
+        if (!frameState.shouldRender || self->m_stop)
+            releasePointer();
         if (frameState.shouldRender && !self->m_stop)
         {
             QImage grabbed;

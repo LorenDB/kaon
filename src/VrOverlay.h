@@ -143,6 +143,7 @@ private:
     void handleKeyboardInput(const QByteArray &input);
 #endif
     bool takeOverlayLock();
+    void releaseMouseButtons();
     void handleScroll(float dx, float dy, float ageSeconds);
     void boostFrames();
     QQuickWindow *overlayWindow() const;

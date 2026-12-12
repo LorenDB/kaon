@@ -148,9 +148,11 @@ void VrOverlay::setEnabled(bool enabled)
         if (!m_available)
         {
             setStatus(unavailableStatus());
+            emit changed();
             return;
         }
         setStatus("Connecting to the headset."_L1);
+        emit changed();
         m_eventTimer->start();
         ensureConnected();
     }
@@ -162,6 +164,7 @@ void VrOverlay::setEnabled(bool enabled)
         shutdownVr();
         refreshAvailability();
         setStatus(m_available ? "Off."_L1 : unavailableStatus());
+        emit changed();
     }
 }
 
@@ -210,6 +213,7 @@ void VrOverlay::showDashboard()
 
 void VrOverlay::refresh()
 {
+    VrEnvironment::invalidate();
     refreshAvailability();
     if (!m_available)
     {
@@ -486,10 +490,12 @@ void VrOverlay::registerManifest()
         {"name"_L1, "Kaon"_L1},
         {"description"_L1, "Change VR mod settings without taking the headset off"_L1},
     };
+    const auto appImage = qEnvironmentVariable("APPIMAGE");
+    const auto binaryPath = !appImage.isEmpty() ? appImage : QCoreApplication::applicationFilePath();
     const QJsonObject app{
         {"app_key"_L1, AppKey},
         {"launch_type"_L1, "binary"_L1},
-        {"binary_path_linux"_L1, QCoreApplication::applicationFilePath()},
+        {"binary_path_linux"_L1, binaryPath},
         {"is_dashboard_overlay"_L1, true},
         {"strings"_L1, QJsonObject{{"en_us"_L1, strings}}},
     };
@@ -633,8 +639,10 @@ void VrOverlay::onOpenXrLost(quint64 generation)
 {
     if (generation != m_initGeneration)
         return;
+    releaseMouseButtons();
     m_connecting = false;
     m_connected = false;
+    m_dashboardVisible = false;
     m_backend = Backend::None;
     m_overlayLock.reset();
     m_frameTimer->stop();
@@ -646,10 +654,34 @@ void VrOverlay::onOpenXrLost(quint64 generation)
 }
 #endif
 
+void VrOverlay::releaseMouseButtons()
+{
+    if (m_mouseButtons == Qt::NoButton)
+        return;
+    const auto held = m_mouseButtons;
+    m_mouseButtons = Qt::NoButton;
+    QQuickWindow *window = overlayWindow();
+    if (window == nullptr)
+        return;
+    const QPointF global = window->mapToGlobal(m_lastMouse.toPoint());
+    for (const auto button : {Qt::LeftButton, Qt::RightButton, Qt::MiddleButton})
+    {
+        if (!held.testFlag(button))
+            continue;
+        QMouseEvent event{
+            QEvent::MouseButtonRelease, m_lastMouse, m_lastMouse, global, button, Qt::NoButton, Qt::NoModifier};
+        event.setTimestamp(eventTimestamp());
+        QCoreApplication::sendEvent(window, &event);
+    }
+}
+
 void VrOverlay::shutdownVr()
 {
+    releaseMouseButtons();
     m_frameTimer->stop();
     m_showOnConnect = false;
+    const bool wasConnected = m_connected;
+    const bool wasDashboardVisible = m_dashboardVisible;
     const bool wasSettling = m_settling;
     m_settling = false;
     // NOTE: m_connecting is deliberately left alone; only onConnected clears
@@ -674,13 +706,11 @@ void VrOverlay::shutdownVr()
         m_backend = Backend::None;
         m_connected = false;
         m_connecting = false;
+        m_dashboardVisible = false;
         if (m_openXr != nullptr)
             m_openXr->stop();
-        if (m_dashboardVisible)
-        {
-            m_dashboardVisible = false;
+        if (wasConnected || wasDashboardVisible)
             emit changed();
-        }
         qCInfo(VrOverlayLog) << "Closed the OpenXR session";
         return;
     }
@@ -689,7 +719,10 @@ void VrOverlay::shutdownVr()
 #if !defined(KAON_OPENVR)
     m_connected = false;
     m_settling = false;
+    m_dashboardVisible = false;
     m_backend = Backend::None;
+    if (wasConnected || wasDashboardVisible)
+        emit changed();
     return;
 #else
     // A settle wait holds an open session without being "connected" yet.
@@ -712,12 +745,10 @@ void VrOverlay::shutdownVr()
         m_glContext->doneCurrent();
     m_connected = false;
     m_settling = false;
+    m_dashboardVisible = false;
     m_backend = Backend::None;
-    if (m_dashboardVisible)
-    {
-        m_dashboardVisible = false;
+    if (wasConnected || wasDashboardVisible)
         emit changed();
-    }
     qCInfo(VrOverlayLog) << "Closed the SteamVR overlay connection";
 #endif
 }
@@ -815,6 +846,8 @@ void VrOverlay::pushOpenXrFrame(bool force)
 
 void VrOverlay::pointerMove(const QPointF &windowPos)
 {
+    if (!m_enabled || !m_connected)
+        return;
     QQuickWindow *window = overlayWindow();
     if (window == nullptr)
         return;
@@ -827,6 +860,8 @@ void VrOverlay::pointerMove(const QPointF &windowPos)
 
 void VrOverlay::pointerButton(const QPointF &windowPos, bool down)
 {
+    if (!m_enabled || !m_connected)
+        return;
     QQuickWindow *window = overlayWindow();
     if (window == nullptr)
         return;
@@ -854,6 +889,8 @@ void VrOverlay::pointerButton(const QPointF &windowPos, bool down)
 
 void VrOverlay::pointerScroll(const QPointF &windowPos, float dx, float dy)
 {
+    if (!m_enabled || !m_connected)
+        return;
     m_lastMouse = windowPos;
     handleScroll(dx, dy, 0);
 }
@@ -1043,6 +1080,7 @@ void VrOverlay::pollOverlay(vr::VROverlayHandle_t handle, bool thumbnail)
             break;
         case vr::VREvent_DashboardDeactivated:
             m_dashboardVisible = false;
+            releaseMouseButtons();
             // The keyboard belongs to the tab; put it away with the dashboard
             // so the next click on a field reliably brings it back.
             if (m_keyboardOpen)
@@ -1210,7 +1248,7 @@ bool VrOverlay::isOwnKeyboardEvent(const vr::VREvent_t &event) const
 void VrOverlay::handleKeyboardInput(const QByteArray &input)
 {
     QQuickWindow *window = overlayWindow();
-    QQuickItem *field = window != nullptr ? focusedItem(window) : nullptr;
+    QPointer<QQuickItem> field = window != nullptr ? focusedItem(window) : nullptr;
     if (!isEditableText(field))
         return;
 
@@ -1243,18 +1281,20 @@ void VrOverlay::handleKeyboardInput(const QByteArray &input)
 
     for (const auto type : {QEvent::KeyPress, QEvent::KeyRelease})
     {
+        if (!field)
+            break;
         QKeyEvent event{type, key, Qt::NoModifier, text};
         event.setTimestamp(eventTimestamp());
         // Straight to the field and up through its parents, like Qt Quick's
         // own key delivery, but without needing the desktop window to be the
         // active one, and without app shortcuts: an arrow typed in VR must
         // move the cursor, not the library selection.
-        QQuickItem *item = field;
+        QPointer<QQuickItem> item = field;
         do
         {
             event.accept();
             QCoreApplication::sendEvent(item, &event);
-        } while (!event.isAccepted() && (item = item->parentItem()) != nullptr);
+        } while (!event.isAccepted() && item && (item = item->parentItem()) != nullptr);
     }
     boostFrames();
     pushFrame();
