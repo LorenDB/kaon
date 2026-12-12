@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
 
@@ -56,16 +57,31 @@ namespace
 
         const bool arm64 = QSysInfo::currentCpuArchitecture() == "arm64"_L1;
         QString fallback;
-        for (const auto &root : std::as_const(roots))
+        // Track canonical directories visited to prevent infinite loops on cyclic symlinks (e.g. dosdevices/z:).
+        QSet<QString> visitedDirs;
+        QStringList queue = roots;
+        while (!queue.isEmpty())
         {
-            QDirIterator it{root,
-                            {"wine"_L1},
-                            QDir::Files | QDir::Executable,
-                            QDirIterator::Subdirectories | QDirIterator::FollowSymlinks};
-            while (it.hasNext())
+            const auto dirPath = queue.takeFirst();
+            const auto canonical = QFileInfo{dirPath}.canonicalFilePath();
+            if (canonical.isEmpty() || visitedDirs.contains(canonical))
+                continue;
+            visitedDirs.insert(canonical);
+
+            const QDir dir{dirPath};
+            const auto entries = dir.entryInfoList(QDir::Dirs | QDir::Files | QDir::NoDotAndDotDot);
+            for (const auto &entry : entries)
             {
-                it.next();
-                const auto path = it.filePath();
+                if (entry.isDir())
+                {
+                    if (entry.fileName() != "compatdata"_L1)
+                        queue << entry.filePath();
+                    continue;
+                }
+                if (entry.fileName() != "wine"_L1 || !entry.isExecutable())
+                    continue;
+
+                const auto path = entry.filePath();
                 const auto lower = path.toLower();
                 const bool binWine = lower.endsWith("/files/bin/wine"_L1);
                 const bool binArm64 = lower.endsWith("/files/bin-arm64/wine"_L1);
@@ -80,7 +96,7 @@ namespace
                     return path;
                 if (!arm64 && binWine)
                     return path;
-                if (fallback.isEmpty())
+                if (fallback.isEmpty() || (binWine && !fallback.toLower().endsWith("/files/bin/wine"_L1)))
                     fallback = path;
             }
         }
@@ -189,9 +205,12 @@ public:
         }
         if (const auto launchCmd = install["launchCommand"_L1].toString(); !launchCmd.isEmpty())
             qCDebug(EpicLog) << "Ignoring launch command for" << m_name << ":" << launchCmd;
-        lo.executable = resolveWindowsPath(m_installDir, launchExe);
-        if (!lo.executable.isEmpty() && QFileInfo::exists(lo.executable))
-            m_executables[m_executables.size()] = lo;
+        if (!launchExe.isEmpty())
+        {
+            lo.executable = resolveWindowsPath(m_installDir, launchExe);
+            if (!lo.executable.isEmpty() && QFileInfo{lo.executable}.isFile())
+                m_executables[m_executables.size()] = lo;
+        }
 
         // The prefix path is known before the game has ever run; hasValidWine() stays
         // false until the launcher builds it, and the status page says to launch once.
