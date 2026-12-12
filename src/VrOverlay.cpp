@@ -599,8 +599,10 @@ void VrOverlay::beginOpenXr()
 
 void VrOverlay::onOpenXrConnected(bool overlaySession, quint64 generation)
 {
+    if (generation != m_initGeneration)
+        return;
     m_connecting = false;
-    if (generation != m_initGeneration || !m_enabled)
+    if (!m_enabled)
         return;
     m_failCount = 0;
     m_connected = true;
@@ -616,9 +618,9 @@ void VrOverlay::onOpenXrConnected(bool overlaySession, quint64 generation)
 
 void VrOverlay::onOpenXrFailed(const QString &message, quint64 generation)
 {
-    m_connecting = false;
     if (generation != m_initGeneration)
         return;
+    m_connecting = false;
     ++m_failCount;
     m_overlayLock.reset();
     m_backend = Backend::None;
@@ -648,6 +650,7 @@ void VrOverlay::shutdownVr()
 {
     m_frameTimer->stop();
     m_showOnConnect = false;
+    const bool wasSettling = m_settling;
     m_settling = false;
     // NOTE: m_connecting is deliberately left alone; only onConnected clears
     // it, so at most one handshake is ever in flight. Invalidating the
@@ -690,7 +693,7 @@ void VrOverlay::shutdownVr()
     return;
 #else
     // A settle wait holds an open session without being "connected" yet.
-    if (!m_connected && !m_settling)
+    if (!m_connected && !wasSettling)
         return;
 
     // Deliberately no DestroyOverlay: the server drops a disconnected client's
