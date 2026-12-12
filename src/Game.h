@@ -263,9 +263,11 @@ private:
     struct InstallScan
     {
         bool source = false;
-        bool unityCrashHandler = false;
-        // Full paths ending in .pck, for the Godot single-data.pck fallback
-        QStringList pcks;
+        bool unity = false;
+        bool godot = false;
+        // .pck files in layoutRoots(), for the Godot data.pck-only fallback
+        bool hasDataPck = false;
+        bool hasOtherPck = false;
         bool anticheat = false;
         // Upscaler files for the AFW check: DLSS always ships a DLL (nvngx_dlss*, sl.dlss*,
         // sl.dll Streamline loader), XeSS ships libxess/XeSS, FSR ships fidelityfx/ffx_/amd_fsr

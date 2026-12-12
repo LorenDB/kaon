@@ -103,45 +103,46 @@ namespace
     // this list: descending into those is what made a large game on a slow drive stall the library scan.
     bool descendForProbe(const QString &name)
     {
+        const auto lower = name.toLower();
         static const QStringList exact{"bin"_L1,
-                                       "Binaries"_L1,
-                                       "Win64"_L1,
-                                       "Win32"_L1,
+                                       "binaries"_L1,
+                                       "win64"_L1,
+                                       "win32"_L1,
                                        "x64"_L1,
+                                       "x64_retail"_L1,
+                                       "linux"_L1,
                                        "linux32"_L1,
                                        "linux64"_L1,
                                        "osx64"_L1,
-                                       "Engine"_L1,
-                                       "Plugins"_L1,
-                                       "Runtime"_L1,
-                                       "ThirdParty"_L1,
-                                       "EasyAntiCheat"_L1,
-                                       "BattlEye"_L1,
-                                       "AntiCheatExpert"_L1,
-                                       "AceAntibotClient"_L1,
-                                       "FredaikisAntiCheat"_L1,
-                                       "HShield"_L1,
-                                       "Punkbuster"_L1,
-                                       "PunkBuster"_L1,
-                                       "GameGuard"_L1,
-                                       "DLSS"_L1,
-                                       "NGX"_L1,
-                                       "Streamline"_L1,
-                                       "FidelityFX"_L1,
-                                       "XeSS"_L1,
-                                       "NVIDIA"_L1,
-                                       "Nvidia"_L1,
+                                       "server"_L1,
+                                       "engine"_L1,
+                                       "plugins"_L1,
+                                       "runtime"_L1,
+                                       "thirdparty"_L1,
+                                       "easyanticheat"_L1,
+                                       "eaanticheat"_L1,
+                                       "battleye"_L1,
+                                       "blackcipher"_L1,
+                                       "anticheatexpert"_L1,
+                                       "aceantibotclient"_L1,
+                                       "fredaikisanticheat"_L1,
+                                       "hshield"_L1,
+                                       "punkbuster"_L1,
+                                       "gameguard"_L1,
+                                       "xigncode"_L1,
+                                       "dlss"_L1,
+                                       "ngx"_L1,
+                                       "streamline"_L1,
+                                       "fidelityfx"_L1,
+                                       "xess"_L1,
+                                       "nvidia"_L1,
                                        "nvngx"_L1};
-        if (exact.contains(name))
+        if (exact.contains(lower))
             return true;
-        const auto lower = name.toLower();
-        return lower == "dlss"_L1 || lower == "ngx"_L1 || lower == "streamline"_L1 || lower == "nvdlss"_L1 ||
-               lower.startsWith("fsr"_L1) || lower == "fidelityfx"_L1 || lower.contains("fidelityfx"_L1) ||
+        return lower == "nvdlss"_L1 || lower.startsWith("fsr"_L1) || lower.contains("fidelityfx"_L1) ||
                lower.startsWith("xess"_L1);
     }
 
-    // Same names the full-tree walk matched. Directory hits are the folders those rules treated as decisive
-    // on their own; the file names are matched exactly, case-sensitive, as the old comparisons were.
     bool walkDirAncestors(const QString &installDir,
                           const QString &startDir,
                           const std::function<bool(const QString &dir)> &visit)
@@ -194,11 +195,23 @@ namespace
 
     bool dirHasUnrealEngineTree(const QString &dir)
     {
-        for (const auto &platform : {"Win64"_L1, "Win32"_L1, "ThirdParty"_L1})
+        const auto engineDir = Game::resolveWindowsPath(dir, "Engine"_L1);
+        if (QFileInfo fi{engineDir}; !fi.exists() || !fi.isDir())
+            return false;
+
+        const auto binariesDir = Game::resolveWindowsPath(engineDir, "Binaries"_L1);
+        if (QFileInfo fi{binariesDir}; fi.exists() && fi.isDir())
         {
-            if (QFileInfo fi{dir + "/Engine/Binaries/"_L1 + platform}; fi.exists() && fi.isDir())
-                return true;
+            for (const auto &platform : {"Win64"_L1, "Win32"_L1, "Linux"_L1, "ThirdParty"_L1})
+            {
+                if (QFileInfo sub{Game::resolveWindowsPath(binariesDir, platform)}; sub.exists() && sub.isDir())
+                    return true;
+            }
         }
+
+        const auto shadersBinaries = Game::resolveWindowsPath(engineDir, "Shaders/Binaries"_L1);
+        if (QFileInfo fi{shadersBinaries}; fi.exists() && fi.isDir())
+            return true;
         return false;
     }
 
@@ -208,25 +221,49 @@ namespace
             installDir, executables, true, [](const QString &dir) { return dirHasUnrealEngineTree(dir); });
     }
 
+    bool isSourceEngineFile(const QString &name)
+    {
+        const auto lower = name.toLower();
+        return lower == "vphysics.dll"_L1 || lower == "vphysics.so"_L1 || lower == "vphysics.dylib"_L1 ||
+               lower == "bsppack.dll"_L1 || lower == "bsppack.so"_L1 || lower == "bsppack.dylib"_L1;
+    }
+
     bool dirHasSourceEngineFiles(const QString &dir)
     {
-        for (const auto &name : {"vphysics.dll"_L1,
-                                 "vphysics.so"_L1,
-                                 "vphysics.dylib"_L1,
-                                 "bsppack.dll"_L1,
-                                 "bsppack.so"_L1,
-                                 "bsppack.dylib"_L1})
-        {
-            if (QFileInfo fi{dir + '/' + name}; fi.exists() && fi.isFile())
-                return true;
-        }
-        return false;
+        const auto files = QDir{dir}.entryList(QDir::Files);
+        return std::any_of(files.cbegin(), files.cend(), isSourceEngineFile);
     }
 
     bool detectSourceEngine(const QString &installDir, const QMap<int, Game::LaunchOption> &executables)
     {
         return walkDirsFromExecutables(
             installDir, executables, true, [](const QString &dir) { return dirHasSourceEngineFiles(dir); });
+    }
+
+    bool isGodotEntry(const QString &name, bool isDir)
+    {
+        const auto lower = name.toLower();
+        if (lower.startsWith("godotsteam"_L1) || lower.startsWith("libgodotsteam"_L1) ||
+            lower.startsWith("steamsdk-godot"_L1) || lower.startsWith("libsteamsdk-godot"_L1))
+            return true;
+        if (isDir)
+            return false;
+        return lower == "project.godot"_L1 || lower == "godotsharp.dll"_L1;
+    }
+
+    bool dirHasGodotMarkers(const QString &dir)
+    {
+        for (const auto &fi : QDir{dir}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot))
+        {
+            const auto name = fi.fileName();
+            if (isGodotEntry(name, fi.isDir()))
+                return true;
+            // Godot 4 C#/.NET exports place GodotSharp.dll in data_<Project>_<os>_<arch>/ next to the executable.
+            if (fi.isDir() && name.startsWith("data_"_L1, Qt::CaseInsensitive) &&
+                QFileInfo{Game::resolveWindowsPath(fi.absoluteFilePath(), "GodotSharp.dll"_L1)}.isFile())
+                return true;
+        }
+        return false;
     }
 
     bool dirHasGodotPck(const QString &dir, const QString &pckName)
@@ -246,7 +283,7 @@ namespace
         static const QRegularExpression version{R"((\d+)\.(\d+)\.(\d+)[abfp]\d+)"_L1};
         for (const auto name : {"globalgamemanagers"_L1, "mainData"_L1, "data.unity3d"_L1})
         {
-            QFile file{dataDir + '/' + name};
+            QFile file{Game::resolveWindowsPath(dataDir, name)};
             if (!file.open(QFile::ReadOnly))
                 continue;
             const auto match = version.match(QString::fromLatin1(file.read(4096)));
@@ -254,6 +291,27 @@ namespace
                 return {match.captured(1).toInt(), match.captured(2).toInt(), match.captured(3).toInt()};
         }
         return {};
+    }
+
+    bool isUnityFile(const QString &name)
+    {
+        const auto lower = name.toLower();
+        return lower == "unityplayer.dll"_L1 || lower == "unityplayer.dylib"_L1 || lower == "unityplayer.so"_L1 ||
+               lower == "unityengine.dll"_L1 || lower == "unityengine.dylib"_L1 || lower == "globalgamemanagers.assets"_L1 ||
+               lower == "unitycrashhandler64.exe"_L1 || lower == "unitycrashhandler32.exe"_L1;
+    }
+
+    bool isUnityDataDir(const QString &dataDir)
+    {
+        for (const auto &rel : {"globalgamemanagers.assets"_L1,
+                                "Managed/UnityEngine.dll"_L1,
+                                "Managed/UnityEngine.CoreModule.dll"_L1,
+                                "il2cpp_data/Metadata/global-metadata.dat"_L1})
+        {
+            if (QFileInfo{Game::resolveWindowsPath(dataDir, rel)}.isFile())
+                return true;
+        }
+        return false;
     }
 
     // Godot's "Embed PCK" export appends the game's data to the executable, so there is no .pck file. The file then
@@ -323,6 +381,9 @@ namespace
 
     bool detectGodotEngine(const QString &installDir, const QMap<int, Game::LaunchOption> &executables)
     {
+        if (walkDirsFromExecutables(
+                installDir, executables, true, [](const QString &dir) { return dirHasGodotMarkers(dir); }))
+            return true;
         for (const auto &opt : std::as_const(executables))
         {
             if (opt.executable.isEmpty())
@@ -333,9 +394,6 @@ namespace
                     installDir, exe.absolutePath(), [&](const QString &dir) { return dirHasGodotPck(dir, pck); }))
                 return true;
         }
-        if (walkDirsFromExecutables(
-                installDir, executables, true, [](const QString &dir) { return dirHasGodotPck(dir, "data.pck"_L1); }))
-            return true;
         return std::any_of(executables.cbegin(), executables.cend(), [](const Game::LaunchOption &opt) {
             return !opt.executable.isEmpty() && executableEmbedsGodotPck(opt.executable);
         });
@@ -346,17 +404,41 @@ namespace
                            QVersionNumber *versionOut)
     {
         const auto unityInDir = [&](const QString &dir, const QStringList &dataNames) {
-            for (const auto &name : dataNames)
+            const auto entries = QDir{dir}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
+            QStringList otherDataDirs;
+            bool hasUnityFile = false;
+            for (const auto &fi : entries)
             {
-                if (QFileInfo data{dir + '/' + name + "_Data"_L1}; data.exists() && data.isDir())
+                const auto fileName = fi.fileName();
+                if (fi.isDir())
+                {
+                    const bool matchesExe = std::any_of(dataNames.cbegin(), dataNames.cend(), [&](const QString &name) {
+                        return fileName.compare(name + "_Data"_L1, Qt::CaseInsensitive) == 0;
+                    });
+                    if (matchesExe)
+                    {
+                        if (versionOut != nullptr)
+                            *versionOut = unityVersion(fi.absoluteFilePath());
+                        return true;
+                    }
+                    if (fileName.endsWith("_Data"_L1, Qt::CaseInsensitive))
+                        otherDataDirs << fi.absoluteFilePath();
+                }
+                else if (!hasUnityFile && isUnityFile(fileName))
+                {
+                    hasUnityFile = true;
+                }
+            }
+            for (const auto &dataPath : std::as_const(otherDataDirs))
+            {
+                if (hasUnityFile || isUnityDataDir(dataPath))
                 {
                     if (versionOut != nullptr)
-                        *versionOut = unityVersion(data.absoluteFilePath());
+                        *versionOut = unityVersion(dataPath);
                     return true;
                 }
             }
-            return QFileInfo{dir + "/UnityCrashHandler64.exe"_L1}.exists() ||
-                   QFileInfo{dir + "/UnityCrashHandler32.exe"_L1}.exists();
+            return hasUnityFile;
         };
 
         for (const auto &opt : std::as_const(executables))
@@ -377,29 +459,35 @@ namespace
 
     bool anticheatHit(const QString &name, const QString &path, bool isDir)
     {
+        const auto lower = name.toLower();
         if (isDir)
-            return name == "AntiCheatExpert"_L1 || name == "AceAntibotClient"_L1 || name == "FredaikisAntiCheat"_L1 ||
-                   name == "Punkbuster"_L1;
-        static const QStringList files{"anybrainSDK.dll"_L1,
-                                       "BEService.exe"_L1,
-                                       "BEService_x64.exe"_L1,
-                                       "BlackCall.aes"_L1,
-                                       "BlackCall64.aes"_L1,
-                                       "BlackCat64.sys"_L1,
-                                       "EasyAntiCheat_Setup.exe"_L1,
-                                       "EasyAntiCheat_EOS_Setup.exe"_L1,
-                                       "EasyAntiCheat.dll"_L1,
-                                       "EasyAntiCheat_x64.dll"_L1,
+            return lower == "anticheatexpert"_L1 || lower == "aceantibotclient"_L1 || lower == "fredaikisanticheat"_L1 ||
+                   lower == "punkbuster"_L1;
+        static const QStringList files{"anybrainsdk.dll"_L1,
+                                       "cerebro.dll"_L1,
+                                       "beservice.exe"_L1,
+                                       "beservice_x64.exe"_L1,
+                                       "blackcall.aes"_L1,
+                                       "blackcall64.aes"_L1,
+                                       "blackcat64.sys"_L1,
+                                       "easyanticheat_setup.exe"_L1,
+                                       "easyanticheat_eos_setup.exe"_L1,
+                                       "easyanticheat.dll"_L1,
+                                       "easyanticheat_x64.dll"_L1,
                                        "eac_server64.dll"_L1,
-                                       "EAAntiCheat.Installer.exe"_L1,
+                                       "eaanticheat.installer.exe"_L1,
                                        "equ8_conf.json"_L1,
                                        "gameguard.des"_L1,
-                                       "PnkBstrA.exe"_L1,
+                                       "neacsafe64.sys"_L1,
+                                       "neacsafe64_ex.sys"_L1,
+                                       "nep2.dll"_L1,
+                                       "pnkbstra.exe"_L1,
                                        "pbsvc.exe"_L1,
                                        "pbsv.dll"_L1,
-                                       "Randgrid.sys"_L1,
-                                       "TP3Helper.exe"_L1};
-        return files.contains(name) || name.endsWith(".xem"_L1) || path.endsWith("/HShield/HSInst.dll"_L1);
+                                       "randgrid.sys"_L1,
+                                       "tp3helper.exe"_L1};
+        return files.contains(lower) || lower.endsWith(".xem"_L1) ||
+               path.endsWith("/HShield/HSInst.dll"_L1, Qt::CaseInsensitive);
     }
 
     void noteUpscaler(bool &dlss, bool &fsr, bool &xess, const QString &name, bool isDir)
@@ -682,8 +770,7 @@ const Game::InstallScan &Game::installScan() const
                     continue;
 
                 const auto settled = [&scan] {
-                    return scan.anticheat && (scan.source || scan.unityCrashHandler || scan.pcks.size() > 1) &&
-                           scan.hasDlssFile && scan.hasFsrFile && scan.hasXessFile;
+                    return scan.anticheat && scan.source && scan.hasDlssFile && scan.hasFsrFile && scan.hasXessFile;
                 };
 
                 const auto entries = QDir{clean}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
@@ -693,14 +780,19 @@ const Game::InstallScan &Game::installScan() const
                     const auto path = fi.filePath();
                     const bool isDir = fi.isDir();
 
-                    if (!scan.source)
-                        scan.source = name == "vphysics.dll"_L1 || name == "vphysics.so"_L1 || name == "vphysics.dylib"_L1 ||
-                                      name == "bsppack.dll"_L1 || name == "bsppack.so"_L1 || name == "bsppack.dylib"_L1;
-                    if (!scan.unityCrashHandler)
-                        scan.unityCrashHandler =
-                            name == "UnityCrashHandler64.exe"_L1 || name == "UnityCrashHandler32.exe"_L1;
-                    if (frame.atRoot && name.endsWith(".pck"_L1, Qt::CaseInsensitive))
-                        scan.pcks.push_back(path);
+                    if (!scan.source && !isDir)
+                        scan.source = isSourceEngineFile(name);
+                    if (!scan.unity && !isDir)
+                        scan.unity = isUnityFile(name);
+                    if (!scan.godot)
+                        scan.godot = isGodotEntry(name, isDir);
+                    if (frame.atRoot && !isDir && name.endsWith(".pck"_L1, Qt::CaseInsensitive))
+                    {
+                        if (name.compare("data.pck"_L1, Qt::CaseInsensitive) == 0)
+                            scan.hasDataPck = true;
+                        else
+                            scan.hasOtherPck = true;
+                    }
                     if (!scan.anticheat)
                         scan.anticheat = anticheatHit(name, path, isDir);
                     noteUpscaler(scan.hasDlssFile, scan.hasFsrFile, scan.hasXessFile, name, isDir);
@@ -737,9 +829,12 @@ void Game::detectGameEngine()
     // =======================================
     // Unreal detection
     //
-    // Walk up from each launch executable (and the install dir) looking for Engine/Binaries.
+    // Walk up from each launch executable (and the install dir) looking for Engine/Binaries or
+    // Engine/Shaders/Binaries (UE4/UE5 only; older UE1-3 signatures like .upk/.u/UnrealEd are omitted
+    // because Unreal mods like UEVR target UE4/UE5).
     // UE4 WindowsNoEditor builds put that tree next to the launcher, not at the Steam install root.
     // https://github.com/Raicuparta/rai-pal/blob/51157fdae6b1d87760580d85082ccd5026bb0320/backend/core/src/game_engines/unreal.rs
+    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/main/rules.ini
     if (detectUnrealEngine(m_installDir, m_executables))
     {
         m_engine = Engine::Unreal;
@@ -760,9 +855,10 @@ void Game::detectGameEngine()
     // =======================================
     // Unity detection
     //
-    // Detection method sourced from Rai Pal
+    // Detection methods sourced from Rai Pal and SteamDB
     // https://github.com/Raicuparta/rai-pal/blob/51157fdae6b1d87760580d85082ccd5026bb0320/backend/core/src/game_engines/unity.rs
-    if (detectUnityEngine(m_installDir, m_executables, &m_engineVersion) || installScan().unityCrashHandler)
+    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/main/rules.ini
+    if (detectUnityEngine(m_installDir, m_executables, &m_engineVersion) || installScan().unity)
     {
         m_engine = Engine::Unity;
         return;
@@ -771,17 +867,17 @@ void Game::detectGameEngine()
     // =======================================
     // Godot detection
     //
-    // Dectection method sourced from SteamDB
-    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/ac27c7cfc0a63dc07cc9e65157841857d82f347b/tests/FileDetector.php#L316
+    // Detection methods sourced from SteamDB
+    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/main/rules.ini
+    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/main/tests/FileDetector.php
     if (detectGodotEngine(m_installDir, m_executables))
     {
         m_engine = Engine::Godot;
         return;
     }
 
-    // installScan() still descends into content trees when the signs sit off the exe path
-    const auto &pcks = installScan().pcks;
-    if (pcks.size() == 1 && pcks.first().endsWith("/data.pck"_L1, Qt::CaseInsensitive))
+    const auto &scan = installScan();
+    if (scan.godot || (scan.hasDataPck && !scan.hasOtherPck))
     {
         m_engine = Engine::Godot;
         return;
@@ -891,7 +987,7 @@ void Game::detectArchitectures()
 void Game::detectAnticheat()
 {
     // Rules from
-    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/1e4ec6197ab40fcd3706e09166acaccc96f7e5d7/rules.ini#L238
+    // https://github.com/SteamDatabase/FileDetectionRuleSets/blob/main/rules.ini
     // The file names and path fragments are checked by installScan(); this only applies its result.
     if (installScan().anticheat)
         m_features.setFlag(Feature::Anticheat);
