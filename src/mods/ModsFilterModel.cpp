@@ -81,23 +81,43 @@ QList<Mod *> ModsFilterModel::allMods()
 
 void ModsFilterModel::setGame(Game *game)
 {
+    if (m_game == game)
+        return;
+    if (m_game)
+        disconnect(m_game, &QObject::destroyed, this, nullptr);
     beginFilterChange();
     m_game = game;
     endFilterChange();
+    if (m_game)
+    {
+        connect(m_game, &QObject::destroyed, this, [this] {
+            beginFilterChange();
+            m_game = nullptr;
+            endFilterChange();
+            emit gameChanged(nullptr);
+        });
+    }
+    emit gameChanged(m_game);
 }
 
 void ModsFilterModel::setSearch(const QString &search)
 {
+    if (m_search == search)
+        return;
     beginFilterChange();
     m_search = search;
     endFilterChange();
+    emit searchChanged();
 }
 
 void ModsFilterModel::setShowIncompatible(const bool state)
 {
+    if (m_showIncompatible == state)
+        return;
     beginFilterChange();
     m_showIncompatible = state;
     endFilterChange();
+    emit showIncompatibleChanged();
 }
 
 bool ModsFilterModel::filterAcceptsRow(int row, const QModelIndex &parent) const
@@ -119,11 +139,13 @@ bool ModsFilterModel::lessThan(const QModelIndex &left, const QModelIndex &right
 {
     const auto leftMod = sourceModel()->data(left, ModsModel::Roles::ModObject).value<Mod *>();
     const auto rightMod = sourceModel()->data(right, ModsModel::Roles::ModObject).value<Mod *>();
+    if (!leftMod || !rightMod)
+        return leftMod != nullptr;
 
-    if (m_game)
+    if (m_game && m_game->isValid())
     {
-        const auto leftCompat = leftMod->acceptableInstallCandidates(m_game).isEmpty();
-        const auto rightCompat = rightMod->acceptableInstallCandidates(m_game).isEmpty();
+        const bool leftCompat = !leftMod->acceptableInstallCandidates(m_game).isEmpty();
+        const bool rightCompat = !rightMod->acceptableInstallCandidates(m_game).isEmpty();
         if (leftCompat != rightCompat)
             return leftCompat > rightCompat;
     }

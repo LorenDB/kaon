@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QPointer>
 #include <QQmlEngine>
 #include <QSortFilterProxyModel>
 
@@ -38,7 +39,7 @@ protected:
     bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
 
 private:
-    Game *m_game = nullptr;
+    QPointer<Game> m_game;
     QString m_search;
     bool m_showIncompatible = false;
 };
