@@ -1,10 +1,12 @@
 #pragma once
 
 #include <QImage>
+#include <QMutex>
 #include <QObject>
 #include <QSize>
 
 #include <atomic>
+#include <functional>
 #include <memory>
 
 class QOffscreenSurface;
@@ -60,6 +62,8 @@ private:
 
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_acceptInput{false};
+    QMutex m_exitMutex;
+    std::function<void()> m_requestExit;
     quint64 m_generation = 0;
     // Captured on the UI thread; the session thread only reads them.
     void *m_waylandDisplay = nullptr;

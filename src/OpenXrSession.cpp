@@ -379,6 +379,7 @@ struct OpenXrLoop
     bool haveGlExt = false;
     bool haveEglExt = false;
     bool sessionRunning = false;
+    bool runtimeLost = false;
     bool inputReady = false;
 
     XrInstance instance = XR_NULL_HANDLE;
@@ -403,6 +404,8 @@ struct OpenXrLoop
     int imageH = 0;
     QSize windowSize;
     bool haveImage = false;
+    bool imageAcquired = false;
+    uint32_t acquiredIndex = 0;
     int failedSwapW = 0;
     int failedSwapH = 0;
     QOpenGLShaderProgram *stagingProgram = nullptr;
@@ -860,6 +863,8 @@ struct OpenXrLoop
         images.clear();
         swapW = 0;
         swapH = 0;
+        imageAcquired = false;
+        acquiredIndex = 0;
     }
 
     bool ensureSwapchain(int width, int height)
@@ -989,77 +994,85 @@ struct OpenXrLoop
     {
         if (!ensureSwapchain(image.width(), image.height()))
             return false;
-        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
-        uint32_t index = 0;
-        if (XR_FAILED(api.xrAcquireSwapchainImage(swapchain, &acquire, &index)) || index >= images.size())
-            return false;
+        if (!imageAcquired)
+        {
+            XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+            uint32_t index = 0;
+            if (XR_FAILED(api.xrAcquireSwapchainImage(swapchain, &acquire, &index)) || index >= images.size())
+                return false;
+            imageAcquired = true;
+            acquiredIndex = index;
+        }
+        const uint32_t index = acquiredIndex;
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
         wait.timeout = kSwapchainWaitNs;
-        const bool writable = XR_SUCCEEDED(api.xrWaitSwapchainImage(swapchain, &wait));
-        bool wrote = false;
-        if (writable)
-        {
-            // OpenGL stores row 0 at the bottom. The grab is top-down, and
-            // WiVRn flips a GL layer again on the way to the headset, so flip
-            // here and the two inversions leave the window upright. A blit
-            // into the imported image does not land; draw into its framebuffer.
-            // An sRGB target would encode these already-encoded bytes on the
-            // way out, so leave that conversion off.
-            for (GLenum stale = gl->glGetError(); stale != GL_NO_ERROR; stale = gl->glGetError())
-            {
-            }
-            if (swapSrgb)
-                gl->glDisable(GL_FRAMEBUFFER_SRGB);
-            const QImage rows = opaqueCopy(image).flipped(Qt::Vertical);
-            const int rowLength = rows.bytesPerLine() / 4;
+        // XR_TIMEOUT_EXPIRED is positive (XR_SUCCEEDED is true); only XR_SUCCESS grants write access.
+        const XrResult waitResult = api.xrWaitSwapchainImage(swapchain, &wait);
+        if (waitResult != XR_SUCCESS)
+            return false;
 
-            GLuint staging = 0;
-            GLuint drawFbo = 0;
-            gl->glGenTextures(1, &staging);
-            gl->glBindTexture(GL_TEXTURE_2D, staging);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        bool wrote = false;
+        // OpenGL stores row 0 at the bottom. The grab is top-down, and
+        // WiVRn flips a GL layer again on the way to the headset, so flip
+        // here and the two inversions leave the window upright. A blit
+        // into the imported image does not land; draw into its framebuffer.
+        // An sRGB target would encode these already-encoded bytes on the
+        // way out, so leave that conversion off.
+        for (GLenum stale = gl->glGetError(); stale != GL_NO_ERROR; stale = gl->glGetError())
+        {
+        }
+        if (swapSrgb)
+            gl->glDisable(GL_FRAMEBUFFER_SRGB);
+        const QImage rows = opaqueCopy(image).flipped(Qt::Vertical);
+        const int rowLength = rows.bytesPerLine() / 4;
+
+        GLuint staging = 0;
+        GLuint drawFbo = 0;
+        gl->glGenTextures(1, &staging);
+        gl->glBindTexture(GL_TEXTURE_2D, staging);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
+        gl->glPixelStorei(kGlUnpackRowLength, rowLength);
+        gl->glTexImage2D(
+            GL_TEXTURE_2D, 0, GL_RGBA8, rows.width(), rows.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
+        gl->glPixelStorei(kGlUnpackRowLength, 0);
+
+        gl->glGenFramebuffers(1, &drawFbo);
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
+        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, images[index].image, 0);
+        const bool drawOk = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+        if (drawOk && drawStaging(gl, staging, swapW, swapH))
+            wrote = true;
+        else
+        {
+            gl->glBindTexture(GL_TEXTURE_2D, images[index].image);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
             gl->glPixelStorei(kGlUnpackRowLength, rowLength);
-            gl->glTexImage2D(
-                GL_TEXTURE_2D, 0, GL_RGBA8, rows.width(), rows.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
+            gl->glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, 0, rows.width(), rows.height(), GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
             gl->glPixelStorei(kGlUnpackRowLength, 0);
-
-            gl->glGenFramebuffers(1, &drawFbo);
-            gl->glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
-            gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, images[index].image, 0);
-            const bool drawOk = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-            if (drawOk && drawStaging(gl, staging, swapW, swapH))
-                wrote = true;
-            else
+            wrote = true;
+        }
+        // Finish while the staging texture still exists, then drop it.
+        gl->glFinish();
+        gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
+        gl->glDeleteFramebuffers(1, &drawFbo);
+        gl->glDeleteTextures(1, &staging);
+        if (const GLenum err = gl->glGetError(); err != GL_NO_ERROR)
+        {
+            wrote = false;
+            if (!uploadWarned)
             {
-                gl->glBindTexture(GL_TEXTURE_2D, images[index].image);
-                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-                gl->glPixelStorei(kGlUnpackRowLength, rowLength);
-                gl->glTexSubImage2D(
-                    GL_TEXTURE_2D, 0, 0, 0, rows.width(), rows.height(), GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
-                gl->glPixelStorei(kGlUnpackRowLength, 0);
-                wrote = true;
-            }
-            // Finish while the staging texture still exists, then drop it.
-            gl->glFinish();
-            gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
-            gl->glDeleteFramebuffers(1, &drawFbo);
-            gl->glDeleteTextures(1, &staging);
-            if (const GLenum err = gl->glGetError(); err != GL_NO_ERROR)
-            {
-                wrote = false;
-                if (!uploadWarned)
-                {
-                    qCWarning(OpenXrLog) << "OpenGL rejected the headset image upload (" << int(err) << ")";
-                    uploadWarned = true;
-                }
+                qCWarning(OpenXrLog) << "OpenGL rejected the headset image upload (" << int(err) << ")";
+                uploadWarned = true;
             }
         }
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         api.xrReleaseSwapchainImage(swapchain, &release);
+        imageAcquired = false;
         return wrote;
     }
 
@@ -1101,12 +1114,8 @@ struct OpenXrLoop
             return failRay();
         XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO};
         wait.timeout = kSwapchainWaitNs;
-        if (XR_FAILED(api.xrWaitSwapchainImage(raySwapchain, &wait)))
-        {
-            XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
-            api.xrReleaseSwapchainImage(raySwapchain, &release);
+        if (api.xrWaitSwapchainImage(raySwapchain, &wait) != XR_SUCCESS)
             return failRay();
-        }
         GLuint fbo = 0;
         gl->glGenFramebuffers(1, &fbo);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, fbo);
@@ -1263,7 +1272,7 @@ struct OpenXrLoop
             if (check(api.xrBeginSession(session, &begin), "xrBeginSession"))
                 sessionRunning = true;
             else
-                self->m_stop = true;
+                runtimeLost = true;
             break;
         }
         case XR_SESSION_STATE_STOPPING:
@@ -1273,7 +1282,7 @@ struct OpenXrLoop
         case XR_SESSION_STATE_EXITING:
         case XR_SESSION_STATE_LOSS_PENDING:
             sessionRunning = false;
-            self->m_stop = true;
+            runtimeLost = true;
             break;
         default:
             break;
@@ -1292,13 +1301,14 @@ struct OpenXrLoop
             }
             else if (event.type == XR_TYPE_EVENT_DATA_INSTANCE_LOSS_PENDING)
             {
-                self->m_stop = true;
+                sessionRunning = false;
+                runtimeLost = true;
             }
             event = {XR_TYPE_EVENT_DATA_BUFFER};
-            if (self->m_stop && !sessionRunning)
+            if (runtimeLost)
                 break;
         }
-        return !self->m_stop || sessionRunning;
+        return !runtimeLost;
     }
 
     // A ribbon from the controller toward where it is pointing. WiVRn hides its
@@ -1365,7 +1375,7 @@ struct OpenXrLoop
     bool pump(QOpenGLExtraFunctions *gl)
     {
         if (!pollEvents())
-            return !self->m_stop;
+            return false;
         if (self->m_stop)
             return true;
         if (!sessionRunning)
@@ -1449,7 +1459,7 @@ struct OpenXrLoop
         endInfo.layers = layerCount == 0 ? nullptr : layers;
         if (!check(api.xrEndFrame(session, &endInfo), "xrEndFrame"))
             return false;
-        return !self->m_stop;
+        return true;
     }
 
     void shutdown(QOpenGLExtraFunctions *gl = nullptr)
@@ -1531,6 +1541,11 @@ bool OpenXrSession::loaderPresent()
 void OpenXrSession::start(quint64 generation)
 {
     stop();
+    if (m_thread != nullptr)
+    {
+        emit failed("The previous OpenXR session is still closing."_L1, generation);
+        return;
+    }
     m_stop = false;
     m_acceptInput = false;
     m_generation = generation;
@@ -1566,11 +1581,22 @@ void OpenXrSession::stop()
 {
     m_acceptInput = false;
     m_stop = true;
+    {
+        QMutexLocker lock{&m_exitMutex};
+        if (m_requestExit)
+            m_requestExit();
+    }
     if (m_thread == nullptr)
         return;
-    m_thread->wait();
-    delete m_thread;
-    m_thread = nullptr;
+    if (m_thread->wait(3000))
+    {
+        delete m_thread;
+        m_thread = nullptr;
+    }
+    else
+    {
+        qCWarning(OpenXrLog) << "Timed out waiting for the OpenXR session thread to stop";
+    }
 }
 
 void OpenXrSession::submitFrame(const QImage &image, QSize windowSize)
@@ -1654,6 +1680,13 @@ void OpenXrSession::run()
     }
 
     qCInfo(OpenXrLog) << (loop.overlaySession ? "OpenXR overlay session is running" : "OpenXR session is running");
+    {
+        QMutexLocker lock{&m_exitMutex};
+        const auto requestExitFn = loop.api.xrRequestExitSession;
+        const auto xrSession = loop.session;
+        if (requestExitFn != nullptr && xrSession != XR_NULL_HANDLE)
+            m_requestExit = [requestExitFn, xrSession] { requestExitFn(xrSession); };
+    }
     m_acceptInput = true;
     emit connected(loop.overlaySession, generation);
 
@@ -1668,11 +1701,15 @@ void OpenXrSession::run()
         }
     }
     m_acceptInput = false;
+    {
+        QMutexLocker lock{&m_exitMutex};
+        m_requestExit = {};
+    }
     if (loop.pointer.down)
         queueButton(loop.pointer.last, false);
     loop.shutdown(gl);
     context->doneCurrent();
     dlclose(library);
-    if (lost)
+    if (lost && !m_stop)
         emit disconnected(generation);
 }
