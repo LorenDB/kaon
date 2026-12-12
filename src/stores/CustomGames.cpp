@@ -1,5 +1,6 @@
 #include "CustomGames.h"
 
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -10,6 +11,7 @@
 #include <QMutexLocker>
 #include <QSaveFile>
 #include <QStandardPaths>
+#include <QUrl>
 #include <QUuid>
 
 #include "Aptabase.h"
@@ -139,6 +141,15 @@ public:
             return {};
         return m_executables.first().executable;
     }
+
+    // Only before anything has shown the game. Its pictures don't announce changes.
+    void setArtwork(const QString &card, const QString &hero, const QString &logo)
+    {
+        m_cardImage = card;
+        m_heroImage = hero;
+        m_logoImage = logo;
+        m_icon = card;
+    }
 };
 
 namespace
@@ -193,6 +204,60 @@ namespace
         return true;
     }
 
+    // Pictures picked for a game are copied here, named after the game, so they stay when the originals are moved
+    QString artworkDir()
+    {
+        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/artwork"_L1;
+    }
+
+    // Copies a picture the user picked into artworkDir() and returns the URL the game shows it from. A web address and
+    // a picture that is already Kaon's are kept as they are. Empty clears the picture. error says why it couldn't.
+    QString keepArtwork(const QString &gameId, const QString &kind, const QString &source, QString *error)
+    {
+        const auto trimmed = source.trimmed();
+        if (trimmed.isEmpty())
+            return {};
+        const QUrl url = trimmed.contains("://"_L1) ? QUrl{trimmed} : QUrl::fromLocalFile(trimmed);
+        if (!url.isLocalFile())
+            return url.toString();
+
+        const auto path = url.toLocalFile();
+        if (QFileInfo{path}.absolutePath() == QDir{artworkDir()}.absolutePath())
+            return url.toString();
+        if (!QFileInfo{path}.isFile())
+        {
+            *error = "Kaon can't find the picture %1."_L1.arg(path);
+            return {};
+        }
+
+        // A new name for every copy. An image that was already shown under the old name would stay cached.
+        const auto target = "%1/%2-%3-%4.%5"_L1.arg(artworkDir(),
+                                                    gameId,
+                                                    kind,
+                                                    QString::number(QDateTime::currentMSecsSinceEpoch()),
+                                                    QFileInfo{path}.suffix().toLower());
+        if (!QDir{}.mkpath(artworkDir()) || !QFile::copy(path, target))
+        {
+            *error = "Kaon couldn't copy %1 into %2."_L1.arg(path, artworkDir());
+            return {};
+        }
+        return QUrl::fromLocalFile(target).toString();
+    }
+
+    // Removes the copies of a game's pictures that it no longer uses
+    void pruneArtwork(const QString &gameId, const QStringList &inUse)
+    {
+        if (gameId.isEmpty())
+            return;
+        const QDir dir{artworkDir()};
+        for (const auto &name : dir.entryList({gameId + "-*"_L1}, QDir::Files))
+        {
+            const auto url = QUrl::fromLocalFile(dir.filePath(name)).toString();
+            if (!inUse.contains(url))
+                QFile::remove(dir.filePath(name));
+        }
+    }
+
     bool writeConfigArray(const QString &path, const QJsonArray &arr)
     {
         if (!QDir{}.mkpath(QFileInfo{path}.absolutePath()))
@@ -227,12 +292,25 @@ CustomGames *CustomGames::create(QQmlEngine *qml, QJSEngine *js)
     return instance();
 }
 
-Game *CustomGames::addGame(const QString &name, const QString &executable, const QString &wine, const QString &winePrefix)
+Game *CustomGames::addGame(const QString &name,
+                           const QString &executable,
+                           const QString &wine,
+                           const QString &winePrefix,
+                           const QVariantMap &artwork)
 {
     if (QFileInfo fi{executable}; fi.exists() && fi.isFile())
     {
         if (auto g = new CustomGame{name, executable, wine, winePrefix, this}; g->isValid())
         {
+            // A picture that can't be copied is left out. The game is still worth adding, and the picture can be set
+            // again from its page.
+            QString error;
+            g->setArtwork(keepArtwork(g->id(), "card"_L1, artwork.value("card"_L1).toString(), &error),
+                          keepArtwork(g->id(), "hero"_L1, artwork.value("hero"_L1).toString(), &error),
+                          keepArtwork(g->id(), "logo"_L1, artwork.value("logo"_L1).toString(), &error));
+            if (!error.isEmpty())
+                qCWarning(CustomGameLog).noquote() << error;
+
             beginInsertRows({}, m_games.size(), m_games.size());
             m_games.push_back(g);
             endInsertRows();
@@ -271,6 +349,88 @@ Game *CustomGames::addGame(const QString &name, const QString &executable, const
     return nullptr;
 }
 
+QVariantMap CustomGames::details(Game *game) const
+{
+    const auto cg = dynamic_cast<CustomGame *>(game);
+    if (!cg)
+        return {};
+    return {{"name"_L1, cg->name()},
+            {"executable"_L1, cg->executable()},
+            {"wine"_L1, cg->wineBinary()},
+            {"winePrefix"_L1, cg->winePrefix()},
+            {"card"_L1, cg->cardImage()},
+            {"hero"_L1, cg->heroImage()},
+            {"logo"_L1, cg->logoImage()}};
+}
+
+QString CustomGames::editGame(Game *game, const QVariantMap &fields)
+{
+    const auto cg = dynamic_cast<CustomGame *>(game);
+    if (!cg || !m_games.contains(game))
+        return "That game is no longer in the library."_L1;
+
+    const auto name = fields.value("name"_L1).toString().trimmed();
+    if (name.isEmpty())
+        return "The game needs a name."_L1;
+    const auto picked = fields.value("executable"_L1).toString().trimmed();
+    if (picked.isEmpty())
+        return "Pick the game's executable."_L1;
+    const auto executable = QFileInfo{picked}.absoluteFilePath();
+    if (!QFileInfo{executable}.isFile())
+        return "Kaon can't find %1. Pick the game's executable again."_L1.arg(executable);
+
+    const auto id = cg->id();
+    QString error;
+    const auto card = keepArtwork(id, "card"_L1, fields.value("card"_L1).toString(), &error);
+    const auto hero = keepArtwork(id, "hero"_L1, fields.value("hero"_L1).toString(), &error);
+    const auto logo = keepArtwork(id, "logo"_L1, fields.value("logo"_L1).toString(), &error);
+    if (!error.isEmpty())
+        return error;
+
+    auto json = serializeGame(game);
+    json["name"_L1] = name;
+    // The folder mods go into follows the executable
+    if (executable != cg->executable())
+        json["installDir"_L1] = inferInstallDir(executable);
+    json["executable"_L1] = executable;
+    // Empty falls back to the system's Wine and the default prefix, as when the game was added
+    json["wineBinary"_L1] = fields.value("wine"_L1).toString().trimmed();
+    json["winePrefix"_L1] = fields.value("winePrefix"_L1).toString().trimmed();
+    json["cardImage"_L1] = card;
+    json["heroImage"_L1] = hero;
+    json["logoImage"_L1] = logo;
+    // A card the user picked is also the game's icon
+    if (card != cg->cardImage())
+        json["icon"_L1] = card;
+
+    {
+        QMutexLocker lock{&m_configMutex};
+        const auto path = configFilePath();
+        QJsonArray arr;
+        if (!readConfigArray(path, &arr))
+            return "Kaon couldn't read its list of games added by hand."_L1;
+        bool found = false;
+        for (int i = 0; i < arr.size(); ++i)
+        {
+            if (arr.at(i).toObject()["id"_L1].toString() == id)
+            {
+                arr[i] = json;
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            arr.push_back(json);
+        if (!writeConfigArray(path, arr))
+            return "Kaon couldn't save the changes to %1."_L1.arg(path);
+    }
+    pruneArtwork(id, {card, hero, logo});
+
+    // The game's details are fixed once it is made, so it is made again. Its page follows the new object.
+    scanStore();
+    return {};
+}
+
 void CustomGames::deleteGame(Game *game)
 {
     if (!m_games.contains(game))
@@ -306,6 +466,7 @@ void CustomGames::deleteGame(Game *game)
             writeConfigArray(path, kept);
         }
     }
+    pruneArtwork(id, {});
     scanAgainIfBusy();
 }
 

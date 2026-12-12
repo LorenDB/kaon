@@ -352,7 +352,9 @@ QVariantList GameStatus::steps(Game *game, int) const
             out << makeStep("proton"_L1,
                             "Wine prefix not found"_L1,
                             "The Wine binary or prefix set for this game doesn't exist."_L1,
-                            "todo"_L1);
+                            "todo"_L1,
+                            "editGame"_L1,
+                            "Edit"_L1);
         else
         {
             // A prefix that Wine has set up can be there without the Proton build that made it, e.g. once Steam has
@@ -1208,6 +1210,8 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
     }
     else if (action == "installCustomUevr"_L1)
         emit installCustomUevrRequested();
+    else if (action == "editGame"_L1)
+        emit editGameRequested(game);
     else if (action == "openCustomUevrFolder"_L1)
         CustomUEVR::instance()->openCustomFolder();
     else if (action == "applyAfwConfig"_L1)

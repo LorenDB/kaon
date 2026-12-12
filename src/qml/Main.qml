@@ -394,7 +394,7 @@ ApplicationWindow {
                     readonly property bool active: modelData.id === "library" ? (Nav.view === "library" || Nav.view
                                                                                  === "game" || Nav.view === "modConfig" || (
                                                                                      Nav.view === "addGame"
-                                                                                     && Nav.addGameFrom === "library")) :
+                                                                                     && Nav.addGameFrom !== "settings")) :
                                                                                 Nav.view === modelData.id || (modelData.id
                                                                                                               === "settings"
                                                                                                               && Nav.view
@@ -840,10 +840,15 @@ ApplicationWindow {
                                                            "text": "Steam properties",
                                                            "run": () => GameStatus.openSteamProperties(root.game)
                                                        } : null, root.game !== null && root.game.store === Game.Custom ? {
-                                                                                                                             "icon": "trash",
-                                                                                                                             "text": "Remove from Kaon",
-                                                                                                                             "run": root.removeGame
-                                                                                                                         } : null]
+                                                                                                                             "icon": "sliders",
+                                                                                                                             "text": "Edit game",
+                                                                                                                             "run": () => Nav.editGame(root.game)
+                                                                                                                         } : null,
+                        root.game !== null && root.game.store === Game.Custom ? {
+                                                                                    "icon": "trash",
+                                                                                    "text": "Remove from Kaon",
+                                                                                    "run": root.removeGame
+                                                                                } : null]
                     x: more.width - width
                     y: -height - 10
                 }
@@ -912,13 +917,15 @@ ApplicationWindow {
         }
         icon: {
             if (Nav.view === "addGame")
-                return "plus";
+                return Nav.editingGame ? "check" : "plus";
             if (!root.inGame)
                 return "headset";
             if (root.group !== "setup")
                 return "play";
             // The button does whatever the first open step needs, and shows which kind of thing that is
             const action = canSetUp || root.openStep === undefined ? "" : root.openStep.action;
+            if (action === "editGame")
+                return "sliders";
             return action === "launchOnce" ? "play" : action === "steamSettings" ? "external" : action
                                                                                    === "installCustomUevr" ? "plus" : action
                                                                                                              === "refresh"
@@ -929,7 +936,7 @@ ApplicationWindow {
         }
         label: {
             if (Nav.view === "addGame")
-                return "Add game";
+                return Nav.editingGame ? "Save" : "Add game";
             if (!root.inGame)
                 return "Start SteamVR";
             if (root.launching) {

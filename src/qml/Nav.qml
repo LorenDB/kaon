@@ -8,7 +8,8 @@ import dev.lorendb.kaon
 QtObject {
     id: nav
 
-    // Where "Add a game" was opened from, which is where leaving it goes back to
+    // Where "Add a game" was opened from, which is where leaving it goes back to: library, settings, or game when it
+    // edits one
     property string addGameFrom: "library"
     // Pages that are a step into another page, and so have a way back
     readonly property bool canGoBack: view === "game" || view === "addGame" || view === "modConfig"
@@ -17,6 +18,8 @@ QtObject {
     property Item keyCapturer: null
     // Set while a navigation is allowed to drop unsaved mod settings, such as the game disappearing.
     property bool discardConfig: false
+    // The game added by hand that the add form changes, or null when it adds a new one
+    property Game editingGame: null
     property Game game: null
 
     // Rescans replace every Game object, so the open game is remembered by store and settingsId as well.
@@ -35,6 +38,10 @@ QtObject {
         }
     }
     readonly property Connections notices: Connections {
+        function onEditGameRequested(game) {
+            nav.editGame(game);
+        }
+
         function onNoticed(text, kind) {
             nav.notify(text, kind);
         }
@@ -75,6 +82,7 @@ QtObject {
     signal installCustomUevrRequested
 
     function addGame() {
+        editingGame = null;
         addGameFrom = view === "settings" ? "settings" : "library";
         view = "addGame";
     }
@@ -90,6 +98,15 @@ QtObject {
 
     function confirm(title, text, actionLabel, onConfirm, danger, onCancel) {
         confirmRequested(title, text, actionLabel, onConfirm, danger === true, onCancel ?? null);
+    }
+
+    // The same form as adding a game, filled in with what the game has now
+    function editGame(g) {
+        if (!g || g.store !== Game.Custom)
+            return;
+        editingGame = g;
+        addGameFrom = "game";
+        view = "addGame";
     }
 
     function goLibrary() {
