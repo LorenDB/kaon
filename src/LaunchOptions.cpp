@@ -11,19 +11,27 @@ namespace
     const auto command = "%command%"_L1;
     const auto dllOverrides = "WINEDLLOVERRIDES"_L1;
 
-    // Splits on whitespace outside quotes. The quotes stay in the tokens.
+    // Splits on whitespace outside quotes. The quotes and backslash escapes stay in the tokens.
     QStringList tokens(const QString &text)
     {
         QStringList out;
         QString current;
         QChar quote;
-        for (const auto c : text)
+        for (qsizetype i = 0; i < text.size(); ++i)
         {
+            const auto c = text.at(i);
             if (!quote.isNull())
             {
                 current += c;
-                if (c == quote)
+                if (quote == u'"' && c == u'\\' && i + 1 < text.size())
+                    current += text.at(++i);
+                else if (c == quote)
                     quote = QChar{};
+            }
+            else if (c == u'\\' && i + 1 < text.size())
+            {
+                current += c;
+                current += text.at(++i);
             }
             else if (c == u'"' || c == u'\'')
             {
@@ -46,9 +54,30 @@ namespace
 
     QString unquoted(const QString &value)
     {
-        if (value.size() >= 2 && (value.startsWith(u'"') || value.startsWith(u'\'')) && value.endsWith(value.at(0)))
+        if (value.size() < 2 || !value.endsWith(value.at(0)))
+            return value;
+        if (value.startsWith(u'\''))
             return value.mid(1, value.size() - 2);
-        return value;
+        if (!value.startsWith(u'"'))
+            return value;
+        QString out;
+        out.reserve(value.size() - 2);
+        for (qsizetype i = 1; i + 1 < value.size(); ++i)
+        {
+            const auto c = value.at(i);
+            if (c == u'\\' && i + 2 < value.size())
+            {
+                const auto next = value.at(i + 1);
+                if (next == u'\\' || next == u'"' || next == u'$' || next == u'`')
+                {
+                    out += next;
+                    ++i;
+                    continue;
+                }
+            }
+            out += c;
+        }
+        return out;
     }
 
     // WINEDLLOVERRIDES is always written with quotes, the way every guide shows it. Anything else gets them only when
@@ -58,7 +87,15 @@ namespace
         static const QRegularExpression plain{R"(^[A-Za-z0-9_./:,+@%=-]*$)"_L1};
         if (name != dllOverrides && plain.match(value).hasMatch())
             return name + '='_L1 + value;
-        return name + "=\""_L1 + value + '"'_L1;
+        QString escaped;
+        escaped.reserve(value.size());
+        for (const auto c : value)
+        {
+            if (c == u'\\' || c == u'"' || c == u'$' || c == u'`')
+                escaped += u'\\';
+            escaped += c;
+        }
+        return name + "=\""_L1 + escaped + '"'_L1;
     }
 
     bool isFlag(const QString &token)
@@ -89,6 +126,15 @@ namespace
     // "a,b=n,b;c=d" as a list of (mode, DLLs). DLLs that share a mode stay in one clause.
     using Overrides = QList<QPair<QString, QStringList>>;
 
+    // Wine strips a trailing ".dll" when matching WINEDLLOVERRIDES names
+    QString canonicalDllName(QString dll)
+    {
+        dll = dll.trimmed();
+        if (dll.size() > 4 && dll.endsWith(".dll"_L1, Qt::CaseInsensitive))
+            dll.chop(4);
+        return dll;
+    }
+
     // Wine lets the last mention of a DLL decide, so a DLL that turns up again moves to its new mode
     void absorbOverrides(Overrides &modes, const QString &spec)
     {
@@ -100,7 +146,7 @@ namespace
             const auto mode = clause.mid(eq + 1).trimmed();
             for (auto dll : clause.left(eq).split(u',', Qt::SkipEmptyParts))
             {
-                dll = dll.trimmed();
+                dll = canonicalDllName(dll);
                 if (dll.isEmpty())
                     continue;
                 for (auto &other : modes)
@@ -132,7 +178,8 @@ namespace
         return clauses.join(u';');
     }
 
-    // Whether every DLL in want is loaded the same way first in have. "native,builtin" and "n,b" are the same thing.
+    // Whether every DLL in want is loaded the same way first in have. "native,builtin" and "n,b" are the same thing,
+    // and an empty mode ("dxgi=") disables the DLL.
     bool overridesCover(const QString &have, const QString &want)
     {
         Overrides haveModes, wantModes;
@@ -145,8 +192,14 @@ namespace
                 const auto match = std::find_if(haveModes.cbegin(), haveModes.cend(), [&](const auto &entry) {
                     return entry.second.contains(dll, Qt::CaseInsensitive);
                 });
-                if (match == haveModes.cend() || match->first.isEmpty() || wanted.first.isEmpty() ||
-                    match->first.at(0).toLower() != wanted.first.at(0).toLower())
+                if (match == haveModes.cend())
+                    return false;
+                if (wanted.first.isEmpty())
+                {
+                    if (!match->first.isEmpty())
+                        return false;
+                }
+                else if (match->first.isEmpty() || match->first.at(0).toLower() != wanted.first.at(0).toLower())
                     return false;
             }
         }
@@ -199,12 +252,18 @@ LaunchOptions::Parsed LaunchOptions::parse(const QString &text)
     if (at < 0)
         return out;
 
-    // The shell reads NAME=value words as variables up to the first word that isn't one
+    // The shell reads NAME=value words as variables up to the first word that isn't one. A leading bare `env`
+    // prefix (without flags) does the same thing and is common in Steam launch options.
     static const QRegularExpression variable{R"(^([A-Za-z_][A-Za-z0-9_]*)=(.*)$)"_L1,
                                              QRegularExpression::DotMatchesEverythingOption};
+    const auto prefixTokens = tokens(text.left(at));
     QStringList wrapper;
-    for (const auto &token : tokens(text.left(at)))
+    for (qsizetype i = 0; i < prefixTokens.size(); ++i)
     {
+        const auto &token = prefixTokens.at(i);
+        if (wrapper.isEmpty() && out.env.isEmpty() && token == "env"_L1 && i + 1 < prefixTokens.size() &&
+            !prefixTokens.at(i + 1).startsWith(u'-'))
+            continue;
         const auto match = wrapper.isEmpty() ? variable.match(token) : QRegularExpressionMatch{};
         if (!match.hasMatch())
         {
@@ -257,12 +316,21 @@ bool LaunchOptions::isSimple(const QString &text)
         return false;
 
     QChar quote;
-    for (const auto c : text)
+    for (qsizetype i = 0; i < text.size(); ++i)
     {
+        const auto c = text.at(i);
         if (!quote.isNull())
         {
-            if (c == quote)
+            if (quote == u'"' && c == u'\\' && i + 1 < text.size())
+                ++i;
+            else if (c == quote)
                 quote = QChar{};
+        }
+        else if (c == u'\\')
+        {
+            if (i + 1 >= text.size())
+                return false;
+            ++i;
         }
         else if (c == u'"' || c == u'\'')
             quote = c;
@@ -296,7 +364,7 @@ bool LaunchOptions::covers(const QString &current, const QString &required, cons
             return false;
     }
     for (const auto &unit : units(want.arguments))
-        if (!containsSequence(have.arguments, unit.split(u' ')))
+        if (!containsSequence(have.arguments, tokens(unit)))
             return false;
 
     return conflictsIn(current, conflicts).isEmpty();

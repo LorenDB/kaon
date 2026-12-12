@@ -39,31 +39,66 @@ namespace
         return text.contains("\r\n"_L1) ? "\r\n"_L1 : "\n"_L1;
     }
 
+    std::optional<QString> decodeQuoted(QStringView raw, qsizetype *endIndex = nullptr)
+    {
+        if (!raw.startsWith(u'"'))
+            return std::nullopt;
+
+        QString out;
+        for (qsizetype i = 1; i < raw.size(); ++i)
+        {
+            const auto c = raw.at(i);
+            if (c == u'"')
+            {
+                if (endIndex)
+                    *endIndex = i;
+                return out;
+            }
+            if (c != u'\\' || i + 1 >= raw.size())
+            {
+                out += c;
+                continue;
+            }
+            const auto escaped = raw.at(++i);
+            if (escaped == u'n')
+                out += u'\n';
+            else if (escaped == u'r')
+                out += u'\r';
+            else if (escaped == u't')
+                out += u'\t';
+            else if (escaped == u'0')
+                out += QChar{0};
+            else if (escaped == u'x')
+            {
+                // Up to four hex digits of one UTF-16 unit
+                const auto isHex = [](QChar digit) {
+                    return digit.isDigit() || (digit.toLower() >= u'a' && digit.toLower() <= u'f');
+                };
+                qsizetype digits = 0;
+                while (digits < 4 && i + 1 + digits < raw.size() && isHex(raw.at(i + 1 + digits)))
+                    ++digits;
+                bool ok = false;
+                const auto unit = raw.mid(i + 1, digits).toUShort(&ok, 16);
+                if (ok)
+                    out += QChar{unit};
+                i += digits;
+            }
+            else
+                out += escaped;
+        }
+        return std::nullopt;
+    }
+
     // Splits `"name"=rest`. False for a line that isn't a named value, such as a comment or the default value.
     bool parseNamed(QStringView line, QString *name, QString *rest)
     {
-        if (!line.startsWith(u'"'))
+        qsizetype end = -1;
+        const auto decoded = decodeQuoted(line, &end);
+        if (!decoded || end + 1 >= line.size() || line.at(end + 1) != u'=')
             return false;
-        QString decoded;
-        for (qsizetype i = 1; i < line.size(); ++i)
-        {
-            const auto c = line.at(i);
-            if (c == u'\\' && i + 1 < line.size())
-            {
-                decoded += line.at(++i);
-                continue;
-            }
-            if (c == u'"')
-            {
-                if (i + 1 >= line.size() || line.at(i + 1) != u'=')
-                    return false;
-                *name = decoded;
-                *rest = line.mid(i + 2).toString();
-                return true;
-            }
-            decoded += c;
-        }
-        return false;
+        *name = *decoded;
+        *rest = line.mid(end + 2).toString();
+        return true;
     }
 
     struct Section
@@ -181,36 +216,26 @@ namespace
 
     bool edit(const Game *game, WinePrefix::Hive hive, const std::function<bool(QString *)> &change, QString *error)
     {
+        const auto fail = [error](const QString &message) {
+            if (error)
+                *error = message;
+            return false;
+        };
         if (!game || game->winePrefix().isEmpty())
-        {
-            *error = "This game has no Wine prefix."_L1;
-            return false;
-        }
+            return fail("This game has no Wine prefix."_L1);
         if (prefixInUseFresh(game))
-        {
-            *error = busy;
-            return false;
-        }
+            return fail(busy);
 
         const auto path = hivePath(game, hive);
         QString text;
         if (!readHive(path, &text))
-        {
-            *error = "Kaon couldn't read this game's Proton prefix."_L1;
-            return false;
-        }
+            return fail("Kaon couldn't read this game's Proton prefix."_L1);
         if (!WinePrefix::Text::isRegistry(text))
-        {
-            *error = "%1 in this game's prefix isn't a Wine registry Kaon can edit."_L1.arg(QFileInfo{path}.fileName());
-            return false;
-        }
+            return fail("%1 in this game's prefix isn't a Wine registry Kaon can edit."_L1.arg(QFileInfo{path}.fileName()));
         if (!change(&text))
             return true;
         if (!writeHive(path, text))
-        {
-            *error = "Kaon couldn't write this game's Proton prefix."_L1;
-            return false;
-        }
+            return fail("Kaon couldn't write this game's Proton prefix."_L1);
         qCInfo(WinePrefixLog) << "Edited" << path;
         return true;
     }
@@ -435,8 +460,22 @@ QString WinePrefix::Text::quoted(const QString &text)
     for (const auto c : text)
     {
         if (c == u'\\' || c == u'"')
+        {
             out += u'\\';
-        out += c;
+            out += c;
+        }
+        else if (c == u'\n')
+            out += "\\n"_L1;
+        else if (c == u'\r')
+            out += "\\r"_L1;
+        else if (c == u'\t')
+            out += "\\t"_L1;
+        else if (c == QChar{0})
+            out += "\\0"_L1;
+        else if (c.unicode() < 0x20 || c.unicode() >= 0x80)
+            out += "\\x"_L1 + QString::number(c.unicode(), 16).rightJustified(4, u'0');
+        else
+            out += c;
     }
     return out + u'"';
 }
@@ -449,48 +488,7 @@ std::optional<QString> WinePrefix::Text::decoded(const QString &raw)
         const auto number = raw.mid(6).trimmed().toUInt(&ok, 16);
         return ok ? std::optional{QString::number(number)} : std::nullopt;
     }
-    if (!raw.startsWith(u'"'))
-        return std::nullopt;
-
-    QString out;
-    for (qsizetype i = 1; i < raw.size(); ++i)
-    {
-        const auto c = raw.at(i);
-        if (c == u'"')
-            return out;
-        if (c != u'\\' || i + 1 >= raw.size())
-        {
-            out += c;
-            continue;
-        }
-        const auto escaped = raw.at(++i);
-        if (escaped == u'n')
-            out += u'\n';
-        else if (escaped == u'r')
-            out += u'\r';
-        else if (escaped == u't')
-            out += u'\t';
-        else if (escaped == u'0')
-            out += QChar{0};
-        else if (escaped == u'x')
-        {
-            // Up to four hex digits of one UTF-16 unit
-            const auto isHex = [](QChar digit) {
-                return digit.isDigit() || (digit.toLower() >= u'a' && digit.toLower() <= u'f');
-            };
-            qsizetype digits = 0;
-            while (digits < 4 && i + 1 + digits < raw.size() && isHex(raw.at(i + 1 + digits)))
-                ++digits;
-            bool ok = false;
-            const auto unit = raw.mid(i + 1, digits).toUShort(&ok, 16);
-            if (ok)
-                out += QChar{unit};
-            i += digits;
-        }
-        else
-            out += escaped;
-    }
-    return std::nullopt;
+    return decodeQuoted(raw);
 }
 
 std::optional<QString> WinePrefix::Text::rawValue(const QString &text, const QString &key, const QString &name)
@@ -772,7 +770,7 @@ bool WinePrefix::setDword(
 bool WinePrefix::remove(const Game *game, Hive hive, const QString &key, const QString &name, QString *error)
 {
     // Nothing to take out of a registry that isn't there
-    if (game && !QFileInfo::exists(hivePath(game, hive)))
+    if (game && !game->winePrefix().isEmpty() && !QFileInfo::exists(hivePath(game, hive)))
         return true;
     return edit(game, hive, [&](QString *registry) { return Text::remove(registry, key, name); }, error);
 }
