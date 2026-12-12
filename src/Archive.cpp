@@ -155,6 +155,23 @@ with zipfile.ZipFile(path) as z:
             return false;
         return result.exitCode == 0 || (with.tool == Tool::Unzip && result.exitCode == 1);
     }
+
+    void setError(QString *error, const QString &message)
+    {
+        if (error)
+            *error = message;
+    }
+
+    bool isSafeArchiveEntry(const QString &raw)
+    {
+        auto entry = raw;
+        entry.replace('\\'_L1, '/'_L1);
+        if (entry.isEmpty() || entry.startsWith('/'_L1))
+            return false;
+        if (entry.size() >= 2 && entry.at(1) == ':'_L1)
+            return false;
+        return !entry.split('/'_L1, Qt::SkipEmptyParts).contains(".."_L1);
+    }
 } // namespace
 
 bool Archive::extract(const QString &archive, const QString &dest, const QStringList &members, QString *error)
@@ -164,12 +181,39 @@ bool Archive::extract(const QString &archive, const QString &dest, const QString
     if (with.tool == Tool::None)
     {
         qCWarning(ArchiveLog) << "No tool to unpack" << archive;
-        *error = kind == Kind::SevenZip ? noSevenZipUnpacker : noZipUnpacker;
+        setError(error, kind == Kind::SevenZip ? noSevenZipUnpacker : noZipUnpacker);
         return false;
     }
+
+    QStringList listed;
+    if (!list(archive, &listed, error))
+        return false;
+    for (const auto &entry : std::as_const(listed))
+    {
+        if (!isSafeArchiveEntry(entry))
+        {
+            qCWarning(ArchiveLog) << "Refusing archive with unsafe entry path:" << archive << entry;
+            setError(error, "That archive has an unsafe path in it, so Kaon didn't unpack it."_L1);
+            return false;
+        }
+    }
+
+    if (with.tool == Tool::SevenZip)
+    {
+        for (const auto &member : members)
+        {
+            if (member.startsWith('@'_L1))
+            {
+                qCWarning(ArchiveLog) << "Refusing 7z listfile member argument:" << member;
+                setError(error, "Kaon couldn't unpack %1."_L1.arg(QFileInfo{archive}.fileName()));
+                return false;
+            }
+        }
+    }
+
     if (!QDir{}.mkpath(dest))
     {
-        *error = "Kaon couldn't create %1."_L1.arg(dest);
+        setError(error, "Kaon couldn't create %1."_L1.arg(dest));
         return false;
     }
 
@@ -177,14 +221,14 @@ bool Archive::extract(const QString &archive, const QString &dest, const QString
     switch (with.tool)
     {
     case Tool::Unzip:
-        arguments = QStringList{"-o"_L1, "-qq"_L1, archive} + members + QStringList{"-d"_L1, dest};
+        arguments = QStringList{"-o"_L1, "-qq"_L1, "-d"_L1, dest, "--"_L1, archive} + members;
         break;
     case Tool::Bsdtar:
-        arguments = QStringList{"-x"_L1, "-f"_L1, archive, "-C"_L1, dest} + members;
+        arguments = QStringList{"-x"_L1, "-f"_L1, archive, "-C"_L1, dest, "--"_L1} + members;
         break;
     case Tool::SevenZip:
         // -y answers yes; -o has no space before the path. Members after the archive limit what is extracted.
-        arguments = QStringList{"x"_L1, "-y"_L1, "-o"_L1 + dest, archive} + members;
+        arguments = QStringList{"x"_L1, "-y"_L1, "-o"_L1 + dest, "--"_L1, archive} + members;
         break;
     default:
         arguments = QStringList{"-I"_L1, "-c"_L1, pythonScript, "extract"_L1, archive, dest} + members;
@@ -196,8 +240,9 @@ bool Archive::extract(const QString &archive, const QString &dest, const QString
     {
         qCWarning(ArchiveLog).noquote() << "Unpacking" << archive << "into" << dest << "failed with exit code"
                                         << result.exitCode << result.err.trimmed();
-        *error = "Kaon couldn't unpack %1. The file may be damaged: delete that version in its version menu and "
-                 "download it again."_L1.arg(QFileInfo{archive}.fileName());
+        setError(error,
+                 "Kaon couldn't unpack %1. The file may be damaged: delete that version in its version menu and "
+                 "download it again."_L1.arg(QFileInfo{archive}.fileName()));
         return false;
     }
     if (result.exitCode != 0)
@@ -207,7 +252,15 @@ bool Archive::extract(const QString &archive, const QString &dest, const QString
 
 bool Archive::extractFresh(const QString &archive, const QString &dir, const QString &mustContain, QString *error)
 {
-    const auto staging = dir + ".partial"_L1;
+    const auto cleanDir = QDir::cleanPath(dir);
+    if (cleanDir.isEmpty() || cleanDir == "/"_L1 || cleanDir == "."_L1)
+    {
+        setError(error, "Kaon couldn't unpack into an invalid directory."_L1);
+        return false;
+    }
+
+    const auto staging = cleanDir + ".partial"_L1;
+    const auto backup = cleanDir + ".previous"_L1;
     QDir{staging}.removeRecursively();
 
     if (!extract(archive, staging, error))
@@ -219,21 +272,31 @@ bool Archive::extractFresh(const QString &archive, const QString &dir, const QSt
     {
         qCWarning(ArchiveLog) << archive << "has no" << mustContain;
         QDir{staging}.removeRecursively();
-        *error = "That download has no %1 in it, so Kaon can't use it."_L1.arg(mustContain);
+        setError(error, "That download has no %1 in it, so Kaon can't use it."_L1.arg(mustContain));
         return false;
     }
-    if (QFileInfo::exists(dir) && !QDir{dir}.removeRecursively())
+
+    const bool hadExisting = QFileInfo::exists(cleanDir);
+    if (hadExisting)
+    {
+        QDir{backup}.removeRecursively();
+        if (!QDir{}.rename(cleanDir, backup))
+        {
+            QDir{staging}.removeRecursively();
+            setError(error, "Kaon couldn't replace %1."_L1.arg(cleanDir));
+            return false;
+        }
+    }
+    if (!QDir{}.rename(staging, cleanDir))
     {
         QDir{staging}.removeRecursively();
-        *error = "Kaon couldn't replace %1."_L1.arg(dir);
+        if (hadExisting)
+            QDir{}.rename(backup, cleanDir);
+        setError(error, "Kaon couldn't move the unpacked files to %1."_L1.arg(cleanDir));
         return false;
     }
-    if (!QDir{}.rename(staging, dir))
-    {
-        QDir{staging}.removeRecursively();
-        *error = "Kaon couldn't move the unpacked files to %1."_L1.arg(dir);
-        return false;
-    }
+    if (hadExisting)
+        QDir{backup}.removeRecursively();
     return true;
 }
 
@@ -244,7 +307,7 @@ bool Archive::extractFresh(const QByteArray &archiveData, const QString &dir, co
     if (!file.open() || file.write(archiveData) != archiveData.size() || !file.flush())
     {
         qCWarning(ArchiveLog) << "Could not write" << file.fileName() << file.errorString();
-        *error = "Kaon couldn't save the download to %1 to unpack it."_L1.arg(QDir::tempPath());
+        setError(error, "Kaon couldn't save the download to %1 to unpack it."_L1.arg(QDir::tempPath()));
         return false;
     }
     return extractFresh(file.fileName(), dir, mustContain, error);
@@ -252,11 +315,13 @@ bool Archive::extractFresh(const QByteArray &archiveData, const QString &dir, co
 
 bool Archive::list(const QString &archive, QStringList *names, QString *error)
 {
+    if (!names)
+        return false;
     const auto kind = kindOf(archive);
     const auto with = kind == Kind::SevenZip ? sevenZipUnpacker() : zipUnpacker();
     if (with.tool == Tool::None)
     {
-        *error = kind == Kind::SevenZip ? noSevenZipUnpacker : noZipUnpacker;
+        setError(error, kind == Kind::SevenZip ? noSevenZipUnpacker : noZipUnpacker);
         return false;
     }
 
@@ -264,13 +329,13 @@ bool Archive::list(const QString &archive, QStringList *names, QString *error)
     switch (with.tool)
     {
     case Tool::Unzip:
-        arguments = {"-Z1"_L1, archive};
+        arguments = {"-Z1"_L1, "--"_L1, archive};
         break;
     case Tool::Bsdtar:
         arguments = {"-t"_L1, "-f"_L1, archive};
         break;
     case Tool::SevenZip:
-        arguments = {"l"_L1, "-slt"_L1, archive};
+        arguments = {"l"_L1, "-slt"_L1, "--"_L1, archive};
         break;
     default:
         arguments = {"-I"_L1, "-c"_L1, pythonScript, "list"_L1, archive};
@@ -282,24 +347,55 @@ bool Archive::list(const QString &archive, QStringList *names, QString *error)
     {
         qCWarning(ArchiveLog).noquote() << "Listing" << archive << "failed with exit code" << result.exitCode
                                         << result.err.trimmed();
-        *error = "Kaon couldn't read %1. The file may be damaged: delete that version in its version menu and "
-                 "download it again."_L1.arg(QFileInfo{archive}.fileName());
+        setError(error,
+                 "Kaon couldn't read %1. The file may be damaged: delete that version in its version menu and "
+                 "download it again."_L1.arg(QFileInfo{archive}.fileName()));
         return false;
     }
 
     names->clear();
     if (with.tool == Tool::SevenZip)
     {
-        // -slt prints "Path = name" lines; skip the archive itself.
-        for (const auto &line : QString::fromUtf8(result.out).split('\n'_L1, Qt::SkipEmptyParts))
+        // -slt prints archive metadata first, then a "----------" separator, then blank-line-separated member blocks.
+        bool inEntries = false;
+        QString currentPath;
+        bool currentIsDir = false;
+        const auto flushEntry = [&]() {
+            if (currentPath.isEmpty())
+                return;
+            if (currentIsDir && !currentPath.endsWith('/'_L1))
+                currentPath += '/'_L1;
+            names->append(currentPath);
+            currentPath.clear();
+            currentIsDir = false;
+        };
+
+        for (const auto &rawLine : QString::fromUtf8(result.out).split('\n'_L1))
         {
-            auto trimmed = line.endsWith('\r'_L1) ? line.chopped(1) : line;
-            if (!trimmed.startsWith("Path = "_L1))
+            const auto line = rawLine.endsWith('\r'_L1) ? rawLine.chopped(1) : rawLine;
+            if (!inEntries)
+            {
+                if (line == "----------"_L1)
+                    inEntries = true;
                 continue;
-            const auto name = trimmed.mid(7);
-            if (!name.isEmpty() && name != QFileInfo{archive}.fileName())
-                names->append(name);
+            }
+            if (line.isEmpty())
+            {
+                flushEntry();
+                continue;
+            }
+            if (line.startsWith("Path = "_L1))
+            {
+                flushEntry();
+                currentPath = line.mid(7);
+            }
+            else if (line == "Folder = +"_L1 ||
+                     (line.startsWith("Attributes = "_L1) && line.mid(13).startsWith('D'_L1)))
+            {
+                currentIsDir = true;
+            }
         }
+        flushEntry();
     }
     else
     {
