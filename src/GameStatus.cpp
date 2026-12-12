@@ -24,6 +24,7 @@
 #include "CustomUEVR.h"
 #include "DownloadManager.h"
 #include "Epic.h"
+#include "GameExecutablePickerModel.h"
 #include "GamesFilterModel.h"
 #include "Heroic.h"
 #include "Itch.h"
@@ -220,7 +221,17 @@ void GameStatus::watch(Mod *mod)
     connect(mod, &Mod::currentReleaseChanged, this, &GameStatus::invalidate);
     connect(mod, &QAbstractItemModel::modelReset, this, &GameStatus::invalidate);
     connect(mod, &Mod::busyChanged, this, &GameStatus::invalidate);
-    connect(mod, &Mod::requestChooseLaunchOption, this, &GameStatus::chooseExecutable);
+    connect(mod, &Mod::requestChooseLaunchOption, this, [this](GameExecutablePickerModel *model) {
+        if (m_setUpGame && model)
+        {
+            m_setUpPicker = model;
+            connect(model, &QObject::destroyed, this, [this] {
+                if (m_setUpGame)
+                    invalidate();
+            });
+        }
+        emit chooseExecutable(model);
+    });
     connect(mod, &Mod::installFailed, this, [this, mod](const QString &message) {
         emit actionFailed("%1 didn't install"_L1.arg(mod->displayName()), message);
     });
@@ -239,8 +250,10 @@ void GameStatus::watch(Mod *mod)
         m_pendingDownloads.remove(downloadKey(mod, release));
         if (release->downloaded() && release == mod->currentRelease() && m_installAfterDownload.contains(mod))
         {
-            if (QPointer<Game> game = m_installAfterDownload.take(mod))
-                mod->installMod(game);
+            const auto games = m_installAfterDownload.take(mod);
+            for (const auto &game : games)
+                if (game)
+                    mod->installMod(game);
         }
         invalidate();
     });
@@ -1179,7 +1192,7 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         {
             if (const auto release = mod->currentRelease(); release && !release->downloaded())
             {
-                m_installAfterDownload.insert(mod, game);
+                queueInstallAfterDownload(mod, game);
                 download(mod, release);
             }
             else
@@ -1209,13 +1222,14 @@ bool GameStatus::canSetUp(Game *game, int) const
 void GameStatus::setUp(Game *game)
 {
     m_setUpGame = game;
+    m_setUpPicker.clear();
     m_setUpLastKey.clear();
     advanceSetUp();
 }
 
 void GameStatus::advanceSetUp()
 {
-    if (!m_setUpGame)
+    if (!m_setUpGame || m_setUpPicker)
         return;
 
     for (const auto &value : steps(m_setUpGame))
@@ -1240,7 +1254,17 @@ void GameStatus::advanceSetUp()
     }
 
     m_setUpGame.clear();
+    m_setUpPicker.clear();
     m_setUpLastKey.clear();
+}
+
+void GameStatus::queueInstallAfterDownload(Mod *mod, Game *game)
+{
+    if (!mod || !game)
+        return;
+    auto &games = m_installAfterDownload[mod];
+    if (!games.contains(game))
+        games.append(game);
 }
 
 void GameStatus::installForGame(Game *game, Mod *mod)
@@ -1255,14 +1279,14 @@ void GameStatus::installForGame(Game *game, Mod *mod)
         mod->installMod(game);
     else if (!release->assets().isEmpty())
     {
-        m_installAfterDownload.insert(mod, game);
+        queueInstallAfterDownload(mod, game);
         download(mod, release);
     }
 }
 
 void GameStatus::download(Mod *mod, ModRelease *release)
 {
-    if (!mod || !release || release->downloaded() || release->assets().isEmpty())
+    if (!mod || !release || release->downloaded() || release->assets().isEmpty() || isDownloading(mod, release))
         return;
     m_pendingDownloads.insert(downloadKey(mod, release), mod->releaseTitle(release));
     mod->downloadRelease(release);
@@ -1292,10 +1316,16 @@ void GameStatus::retargetGames(const QList<Game *> &previous, const QList<Game *
             m_setUpLastKey.clear();
     }
 
-    QHash<Mod *, QPointer<Game>> pending;
+    QHash<Mod *, QList<QPointer<Game>>> pending;
     for (auto it = m_installAfterDownload.cbegin(); it != m_installAfterDownload.cend(); ++it)
-        if (auto *next = mapGame(it.value()))
-            pending.insert(it.key(), next);
+    {
+        QList<QPointer<Game>> mapped;
+        for (const auto &game : it.value())
+            if (auto *next = mapGame(game); next && !mapped.contains(next))
+                mapped.append(next);
+        if (!mapped.isEmpty())
+            pending.insert(it.key(), mapped);
+    }
     m_installAfterDownload = pending;
 }
 

@@ -124,6 +124,7 @@ private:
 
     void invalidate();
     void advanceSetUp();
+    void queueInstallAfterDownload(Mod *mod, Game *game);
     // VR mods that would fit this game if its launcher ran another of the game's builds. Only for when none fits now.
     QList<Mod *> otherBuildMods(Game *game) const;
     // Unset when no VR mod would fit the game, whichever of its builds ran
@@ -151,9 +152,10 @@ private:
 
     // "<mod>/<release id>" -> release name, for downloads Kaon started and hasn't seen finish
     QHash<QString, QString> m_pendingDownloads;
-    QHash<Mod *, QPointer<Game>> m_installAfterDownload;
+    QHash<Mod *, QList<QPointer<Game>>> m_installAfterDownload;
 
     QPointer<Game> m_setUpGame;
+    QPointer<GameExecutablePickerModel> m_setUpPicker;
     QString m_setUpLastKey;
 
     // As of the last look, to tell when a game has started or quit

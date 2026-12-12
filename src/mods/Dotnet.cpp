@@ -1,5 +1,7 @@
 #include "Dotnet.h"
 
+#include <memory>
+
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -94,22 +96,31 @@ void Dotnet::downloadRelease(ModRelease *)
 {
     Aptabase::instance()->track("download-"_L1 + settingsGroup(), {{"version"_L1, currentRelease()->name()}});
 
-    const auto saveTo = [this](const QString &path, const ModRelease::Asset &asset) {
-        return [this, path, asset](const QByteArray &data) {
+    const auto failed = std::make_shared<bool>(false);
+    const auto reportFail = [this, failed](const QString &errorMessage) {
+        if (*failed)
+            return;
+        *failed = true;
+        failDownload(errorMessage.isEmpty() ? "Download failed."_L1 : errorMessage);
+    };
+
+    const auto saveTo = [reportFail](const QString &path, const ModRelease::Asset &asset) {
+        return [reportFail, path, asset](const QByteArray &data) {
             if (QString why; !asset.matches(data, &why))
             {
-                failDownload(why);
+                reportFail(why);
                 return;
             }
             // Written in one step: both files being there is what counts as downloaded
             QSaveFile file{path};
             if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-                failDownload("Kaon couldn't save %1 to %2: %3"_L1.arg(asset.name, path, file.errorString()));
+                reportFail("Kaon couldn't save %1 to %2: %3"_L1.arg(asset.name, path, file.errorString()));
         };
     };
 
-    const auto fail = [](const QNetworkReply::NetworkError, const QString &errorMessage) {
+    const auto fail = [reportFail](const QNetworkReply::NetworkError, const QString &errorMessage) {
         qCWarning(DotNetLog) << ".NET desktop runtime download failed:" << errorMessage;
+        reportFail(errorMessage);
     };
 
     const auto refresh = [this] { releases().constFirst()->setDownloaded(hasDotnetCached()); };
