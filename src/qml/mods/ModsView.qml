@@ -350,8 +350,34 @@ Flickable {
 
                                         required property int index
                                         required property var modelData
+                                        // A newer version than the one in use, and the games that have an older one
+                                        readonly property ModRelease newer: modelData.newerRelease
                                         readonly property bool open: view.openMod === modelData.settingsGroup
+                                        readonly property var outdated: view.shown ? GameStatus.outdatedGames(modelData,
+                                                                                                              GameStatus.revision) :
+                                                                                     []
                                         readonly property int stored: modelData.downloadedCount
+                                        readonly property ModRelease updateTo: newer ?? (outdated.length > 0
+                                                                                          ? modelData.newestRelease : null)
+
+                                        // What Update does, e.g. "UUVR 0.4.1 is out. Update installs it over the older
+                                        // version in Stray and Tanuki Sunset."
+                                        function updateText() {
+                                            if (!updateTo)
+                                                return "";
+                                            const title = modelData.releaseTitle(updateTo);
+                                            const names = outdated.map(game => game.name);
+                                            const games = names.length <= 1 ? names.join("") : names.slice(0, -1).join(", ")
+                                                                                               + " and " + names[names.length
+                                                                                                                 - 1];
+                                            if (!newer)
+                                                return games + (names.length === 1 ? " has" : " have") + " an older version. "
+                                                        + "Update installs " + title + " there.";
+                                            if (names.length > 0)
+                                                return title + " is out. Update installs it over the older version in "
+                                                        + games + ", and new installs use it.";
+                                            return title + " is out. Update downloads it and switches to it.";
+                                        }
 
                                         function toggle() {
                                             view.openMod = open ? "" : modelData.settingsGroup;
@@ -371,6 +397,9 @@ Flickable {
                                         // The line itself opens and closes. The version menu on it is its own control.
                                         Item {
                                             id: line
+
+                                            // Where the controls on the right begin
+                                            readonly property real rightEdge: updateTag.visible ? updateTag.x : versions.x
 
                                             activeFocusOnTab: true
                                             height: 54
@@ -417,9 +446,9 @@ Flickable {
                                                 font.pixelSize: 15
                                                 font.weight: Font.ExtraBold
                                                 text: row.modelData.name
-                                                width: Math.max(0, Math.min(implicitWidth, versions.x - x - 12 - (platformTag.fits
-                                                                                                                  ? platformTag.implicitWidth
-                                                                                                                    + 10 : 0)))
+                                                width: Math.max(0, Math.min(implicitWidth, line.rightEdge - x - 12 - (
+                                                                                platformTag.fits ? platformTag.implicitWidth
+                                                                                                   + 10 : 0)))
                                                 x: 40
                                             }
 
@@ -429,7 +458,7 @@ Flickable {
                                                 id: platformTag
 
                                                 readonly property bool fits: modName.x + modName.implicitWidth + 10 + implicitWidth
-                                                                             + 12 <= versions.x
+                                                                             + 12 <= line.rightEdge
 
                                                 anchors.left: modName.right
                                                 anchors.leftMargin: fits ? 10 : 0
@@ -448,7 +477,7 @@ Flickable {
                                                 ToolTip.visible: truncated && lineMouse.containsMouse
                                                 anchors.left: platformTag.right
                                                 anchors.leftMargin: 14
-                                                anchors.right: versions.left
+                                                anchors.right: updateTag.visible ? updateTag.left : versions.left
                                                 anchors.rightMargin: 14
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 color: Theme.glassMuted
@@ -457,6 +486,25 @@ Flickable {
                                                 font.weight: Font.Normal
                                                 text: row.modelData.description
                                                 visible: view.wide && !row.open
+                                            }
+
+                                            // One click to the newest version, in every game that has an older one
+                                            VButton {
+                                                id: updateTag
+
+                                                ToolTip.delay: 300
+                                                ToolTip.text: row.updateText()
+                                                ToolTip.visible: hovered
+                                                anchors.right: versions.left
+                                                anchors.rightMargin: 10
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                icon: "download"
+                                                small: true
+                                                solid: true
+                                                text: "Update"
+                                                visible: row.updateTo !== null
+
+                                                onClicked: GameStatus.updateMod(row.modelData)
                                             }
 
                                             VersionMenu {
@@ -532,6 +580,15 @@ Flickable {
 
                                                     onClicked: CustomUEVR.openCustomFolder()
                                                 }
+                                            }
+
+                                            VText {
+                                                color: Theme.ledBlue
+                                                font.pixelSize: 13
+                                                text: row.updateText()
+                                                visible: row.updateTo !== null
+                                                width: parent.width
+                                                wrapMode: Text.Wrap
                                             }
 
                                             LaunchOptions {

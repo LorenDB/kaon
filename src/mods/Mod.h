@@ -117,6 +117,11 @@ class Mod : public QAbstractListModel
     Q_PROPERTY(bool hasNightlies READ hasNightlies NOTIFY releasesChanged FINAL)
     Q_PROPERTY(bool hasPrereleases READ hasPrereleases NOTIFY releasesChanged FINAL)
     Q_PROPERTY(int downloadedCount READ downloadedCount NOTIFY releasesChanged FINAL)
+    // The newest release the version menu offers with its switches as saved: nightlies and prereleases only when shown
+    Q_PROPERTY(ModRelease *newestRelease READ newestOfferedRelease NOTIFY updatesChanged FINAL)
+    // That release, when it is newer than the current one. Null when the current release is the newest on offer, and for
+    // mods whose versions the player adds by hand.
+    Q_PROPERTY(ModRelease *newerRelease READ newerRelease NOTIFY updatesChanged FINAL)
 
 public:
     Mod(QObject *parent = nullptr);
@@ -288,6 +293,12 @@ public:
 
     ModRelease *currentRelease() const;
     Q_INVOKABLE ModRelease *releaseFromId(const qint64 id) const;
+    ModRelease *newestOfferedRelease() const;
+    ModRelease *newerRelease() const;
+    // For an installable mod in a game: the release an update would put there, which is newestRelease. Null when the game
+    // has that release or a newer one, or the mod isn't there. A version Kaon installed that has since dropped off the list
+    // of releases counts as older than anything on it.
+    Q_INVOKABLE ModRelease *updateForGame(const Game *game) const;
     int downloadedCount() const;
     Q_INVOKABLE ModRelease *releaseInstalledForGame(const Game *game);
     // What to call a release where the mod isn't named next to it. "UEVR 1.05" stays as it is; a bare "0.4.0" becomes
@@ -330,6 +341,8 @@ signals:
     void currentReleaseChanged(ModRelease *);
     // The list of releases was rebuilt, or one of them was downloaded or deleted
     void releasesChanged();
+    // newestRelease or newerRelease may have changed: the list, the current release, or the version menu's switches
+    void updatesChanged();
     void installedInGameChanged(Game *game);
     void requestChooseLaunchOption(GameExecutablePickerModel *m);
     void releaseDownloadedChanged(ModRelease *release);

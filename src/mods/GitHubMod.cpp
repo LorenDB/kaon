@@ -309,9 +309,13 @@ void GitHubMod::parseReleaseInfoJson()
     m_releases = parsed;
     endResetModel();
 
-    // The release that was current stays current, unless it's gone or the version menu now hides it
+    // The release that was current stays current, unless it's gone or the version menu now hides it. A mod with no saved
+    // release starts out on the newest one the menu shows.
     const auto kept = releaseFromId(currentId);
-    setCurrentRelease(kept && (!kept->prerelease() || showsPrereleases()) ? currentId : newestOfferedRelease()->id());
+    const auto newest = newestOfferedRelease();
+    setCurrentRelease(kept && (!kept->prerelease() || showsPrereleases()) ? currentId :
+                      newest                                              ? newest->id() :
+                                                                            m_releases.constFirst()->id());
 }
 
 bool GitHubMod::showsPrereleases() const
@@ -320,15 +324,6 @@ bool GitHubMod::showsPrereleases() const
     QSettings settings;
     settings.beginGroup(settingsGroup());
     return settings.value("showPrereleases"_L1, false).toBool();
-}
-
-ModRelease *GitHubMod::newestOfferedRelease() const
-{
-    const bool prereleases = showsPrereleases();
-    for (const auto release : m_releases)
-        if (prereleases || !release->prerelease())
-            return release;
-    return m_releases.constFirst();
 }
 
 GitHubZipExtractorMod::GitHubZipExtractorMod(QObject *parent)

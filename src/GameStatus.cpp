@@ -75,6 +75,26 @@ namespace
         }
     }
 
+    // The release an update for this step's mod would bring: a newer one for the game's install, or for a mod that runs
+    // from Kaon's copy (UEVR), a newer one than the copy in use
+    ModRelease *updateTarget(const Mod *mod, const Game *game)
+    {
+        return mod->type() == Mod::Type::Installable ? mod->updateForGame(game) : mod->newerRelease();
+    }
+
+    // Puts an Update button on a step whose mod has a newer release. Its state stays "ok": an update is never what keeps a
+    // game from VR, and Set up doesn't run it.
+    void offerUpdate(QVariantMap &step, const Mod *mod, const Game *game)
+    {
+        const auto target = updateTarget(mod, game);
+        if (!target)
+            return;
+        step["detail"_L1] = "%1. %2 is out."_L1.arg(step.value("detail"_L1).toString(), mod->releaseTitle(target));
+        step["action"_L1] = "update"_L1;
+        step["actionLabel"_L1] = "Update"_L1;
+        step["update"_L1] = target->name();
+    }
+
     QString engineName(Game::Engine engine)
     {
         switch (engine)
@@ -221,6 +241,7 @@ void GameStatus::watch(Mod *mod)
     connect(mod, &Mod::currentReleaseChanged, this, &GameStatus::invalidate);
     connect(mod, &QAbstractItemModel::modelReset, this, &GameStatus::invalidate);
     connect(mod, &Mod::busyChanged, this, &GameStatus::invalidate);
+    connect(mod, &Mod::updatesChanged, this, &GameStatus::invalidate);
     connect(mod, &Mod::requestChooseLaunchOption, this, [this](GameExecutablePickerModel *model) {
         if (m_setUpGame && model)
         {
@@ -402,6 +423,7 @@ QVariantList GameStatus::steps(Game *game, int) const
                                      "ok"_L1);
                 step["secondaryAction"_L1] = dep->hasRepairOption() ? "repair"_L1 : "uninstall"_L1;
                 step["secondaryLabel"_L1] = dep->hasRepairOption() ? "Repair or remove"_L1 : "Uninstall"_L1;
+                offerUpdate(step, dep, game);
                 out << step;
             }
             else if (release && isDownloading(dep, release))
@@ -459,6 +481,7 @@ QVariantList GameStatus::steps(Game *game, int) const
                                  "ok"_L1);
             step["secondaryAction"_L1] = "uninstall"_L1;
             step["secondaryLabel"_L1] = "Uninstall"_L1;
+            offerUpdate(step, mod, game);
             out << step;
         }
         else if (mod->isBusyForGame(game))
@@ -493,7 +516,12 @@ QVariantList GameStatus::steps(Game *game, int) const
                             "install"_L1,
                             "Install"_L1);
         else
-            out << makeStep(key, mod->releaseTitle(release), mod->userManaged() ? "Installed"_L1 : "Downloaded"_L1, "ok"_L1);
+        {
+            auto step =
+                makeStep(key, mod->releaseTitle(release), mod->userManaged() ? "Installed"_L1 : "Downloaded"_L1, "ok"_L1);
+            offerUpdate(step, mod, game);
+            out << step;
+        }
     }
 
     if (const auto step = launchOptionsStep(game); !step.isEmpty())
@@ -680,6 +708,14 @@ QString GameStatus::summary(Game *game, int) const
         // A tool that needs them and doesn't have them is not what keeps the game from VR
         if (!mod->launchOptions().isEmpty() && findStep(game, "launchOptions"_L1).value("state"_L1).toString() == "warn"_L1)
             return "Set launch options"_L1;
+        for (const auto &value : steps(game))
+        {
+            const auto step = value.toMap();
+            if (step.value("action"_L1).toString() != "update"_L1)
+                continue;
+            const auto stepMod = modForKey(step.value("key"_L1).toString());
+            return "%1 update available"_L1.arg(stepMod ? stepMod->displayName() : step.value("title"_L1).toString());
+        }
         return mod->type() == Mod::Type::Launchable ? "Ready with %1"_L1.arg(mod->displayName()) :
                                                       "%1 installed"_L1.arg(mod->displayName());
     }
@@ -934,7 +970,8 @@ QVariantList GameStatus::tools(Game *game, int) const
                             {"on"_L1, on},
                             {"working"_L1, working},
                             {"enabled"_L1, !held && !working && (on || release)},
-                            {"detail"_L1, detail}};
+                            {"detail"_L1, detail},
+                            {"update"_L1, QVariant::fromValue(on && !working ? mod->updateForGame(game) : nullptr)}};
     }
     return rows;
 }
@@ -1206,6 +1243,8 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         }
         else if (action == "uninstall"_L1 || action == "repair"_L1)
             mod->uninstallMod(game);
+        else if (action == "update"_L1)
+            updateMod(mod, game);
     }
 
     invalidate();
@@ -1288,6 +1327,50 @@ void GameStatus::installForGame(Game *game, Mod *mod)
         queueInstallAfterDownload(mod, game);
         download(mod, release);
     }
+}
+
+void GameStatus::updateMod(Mod *mod, Game *game)
+{
+    if (!mod)
+        return;
+
+    QList<Game *> games;
+    if (game)
+        games << game;
+    else
+        games = outdatedGames(mod);
+
+    // A game's install can be behind while the current release is already the newest
+    auto target = game ? updateTarget(mod, game) : mod->newerRelease();
+    if (!target && !games.isEmpty())
+        target = mod->updateForGame(games.constFirst());
+    if (!target)
+        return;
+
+    mod->setCurrentRelease(target->id());
+    if (mod->type() != Mod::Type::Installable)
+    {
+        download(mod, target);
+        return;
+    }
+    for (const auto g : std::as_const(games))
+        if (!mod->isBusyForGame(g))
+            installForGame(g, mod);
+    // Nothing to reinstall still leaves the new version on disk for the next game
+    if (games.isEmpty())
+        download(mod, target);
+    invalidate();
+}
+
+QList<Game *> GameStatus::outdatedGames(Mod *mod, int) const
+{
+    QList<Game *> games;
+    if (!mod || mod->type() != Mod::Type::Installable)
+        return games;
+    for (const auto game : GamesFilterModel::instance()->library())
+        if (mod->updateForGame(game))
+            games << game;
+    return games;
 }
 
 void GameStatus::download(Mod *mod, ModRelease *release)

@@ -48,8 +48,6 @@ private:
     virtual QList<ModRelease *> releases() const final { return m_releases; }
 
     bool showsPrereleases() const;
-    // The release a mod starts out on when it has no saved one: the newest that the version menu shows
-    ModRelease *newestOfferedRelease() const;
 
     QList<ModRelease *> m_releases;
 };

@@ -84,6 +84,8 @@ Mod::Mod(QObject *parent)
 
     connect(this, &QAbstractItemModel::modelReset, this, &Mod::releasesChanged);
     connect(this, &Mod::releaseDownloadedChanged, this, &Mod::releasesChanged);
+    connect(this, &Mod::releasesChanged, this, &Mod::updatesChanged);
+    connect(this, &Mod::currentReleaseChanged, this, &Mod::updatesChanged);
 
     // This HAS to be called later, or else the vtable won't have been built and therefore calling any virtual functions from
     // the mods model will crash
@@ -205,6 +207,58 @@ ModRelease *Mod::releaseFromId(const qint64 id) const
         if (release->id() == id)
             return release;
     return nullptr;
+}
+
+ModRelease *Mod::newestOfferedRelease() const
+{
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    const bool nightlies = settings.value("showNightlies"_L1, false).toBool();
+    const bool prereleases = settings.value("showPrereleases"_L1, false).toBool();
+
+    ModRelease *newest = nullptr;
+    for (const auto release : releases())
+    {
+        // The same releases ModReleaseFilter lists before any search
+        if ((release->nightly() && !nightlies) || (release->prerelease() && !prereleases) ||
+            (!release->downloaded() && release->assets().isEmpty()))
+            continue;
+        if (!newest || release->timestamp() > newest->timestamp())
+            newest = release;
+    }
+    return newest;
+}
+
+ModRelease *Mod::newerRelease() const
+{
+    if (userManaged())
+        return nullptr;
+    const auto newest = newestOfferedRelease();
+    const auto current = currentRelease();
+    if (!newest || !current || newest == current || newest->timestamp() <= current->timestamp())
+        return nullptr;
+    return newest;
+}
+
+ModRelease *Mod::updateForGame(const Game *game) const
+{
+    if (!game || userManaged() || type() != Type::Installable)
+        return nullptr;
+
+    // The mods page asks this for every game in the library, so the saved version is checked before anything on disk
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    // Nothing recorded means Kaon didn't put it there, e.g. a runtime found already in the prefix
+    const auto installedId = settings.value("installedVersion"_L1).toLongLong();
+    if (installedId == 0)
+        return nullptr;
+    const auto newest = newestOfferedRelease();
+    if (!newest || installedId == newest->id())
+        return nullptr;
+    if (const auto installed = releaseFromId(installedId); installed && installed->timestamp() >= newest->timestamp())
+        return nullptr;
+    return isInstalledForGame(game) ? newest : nullptr;
 }
 
 ModRelease *Mod::releaseInstalledForGame(const Game *game)
@@ -427,7 +481,11 @@ void ModReleaseFilter::setShowNightlies(bool state)
     {
         QSettings settings;
         settings.beginGroup(m_mod->settingsGroup());
+        // Against what is saved, not this filter's last mod: a menu reused for another mod changes nothing
+        const bool changed = settings.value("showNightlies"_L1, false).toBool() != m_showNightlies;
         settings.setValue("showNightlies"_L1, m_showNightlies);
+        if (changed)
+            emit m_mod->updatesChanged();
     }
 }
 
@@ -443,7 +501,11 @@ void ModReleaseFilter::setShowPrereleases(bool state)
     {
         QSettings settings;
         settings.beginGroup(m_mod->settingsGroup());
+        // Against what is saved, not this filter's last mod: a menu reused for another mod changes nothing
+        const bool changed = settings.value("showPrereleases"_L1, false).toBool() != m_showPrereleases;
         settings.setValue("showPrereleases"_L1, m_showPrereleases);
+        if (changed)
+            emit m_mod->updatesChanged();
     }
 }
 

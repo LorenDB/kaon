@@ -162,7 +162,7 @@ Column {
                         id: labels
 
                         anchors.left: parent.left
-                        anchors.right: toggle.left
+                        anchors.right: updateButton.visible ? updateButton.left : toggle.left
                         anchors.rightMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 1
@@ -205,6 +205,25 @@ Column {
                             width: parent.width
                             wrapMode: Text.Wrap
                         }
+                    }
+
+                    // An older version is in this game. Installing the newest over it keeps the tool's settings.
+                    VButton {
+                        id: updateButton
+
+                        ToolTip.delay: 500
+                        ToolTip.text: row.modelData.update ? row.modelData.mod.releaseTitle(row.modelData.update) + " is out"
+                                                           : ""
+                        ToolTip.visible: hovered && row.modelData.update !== null
+                        anchors.right: toggle.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        icon: "download"
+                        small: true
+                        text: "Update"
+                        visible: row.modelData.update !== null && row.modelData.update !== undefined
+
+                        onClicked: GameStatus.updateMod(row.modelData.mod, panel.game)
                     }
 
                     ToggleSwitch {

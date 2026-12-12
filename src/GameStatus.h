@@ -86,6 +86,11 @@ public:
 
     // Downloads the current release when it isn't on disk, then installs it for this game.
     Q_INVOKABLE void installForGame(Game *game, Mod *mod);
+    // Moves a mod to its newest release: makes that the current one, downloads it, and installs it over the older
+    // version in the game. Without a game, in every game in the library that has an older version.
+    Q_INVOKABLE void updateMod(Mod *mod, Game *game = nullptr);
+    // Games in the library where an installable mod is there in an older version than its newest release
+    Q_INVOKABLE QList<Game *> outdatedGames(Mod *mod, int revision = 0) const;
 
     Q_INVOKABLE void runStep(Game *game, const QString &key, bool secondary = false);
     // Works through every step Kaon can do by itself, one after another
