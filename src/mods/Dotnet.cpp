@@ -5,12 +5,14 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
-#include <QSaveFile>
+#include <QPointer>
 #include <QStandardPaths>
 
 #include "Aptabase.h"
 #include "Archive.h"
+#include "Background.h"
 #include "DownloadManager.h"
+#include "GamesFilterModel.h"
 
 Q_LOGGING_CATEGORY(DotNetLog, "dotnet")
 
@@ -107,37 +109,32 @@ void Dotnet::downloadRelease(ModRelease *)
         failDownload(errorMessage.isEmpty() ? "Download failed."_L1 : errorMessage);
     };
 
-    const auto saveTo = [reportFail](const QString &path, const ModRelease::Asset &asset) {
-        return [reportFail, path, asset](const QByteArray &data) {
-            if (QString why; !asset.matches(data, &why))
-            {
-                reportFail(why);
-                return;
-            }
-            // Written in one step: both files being there is what counts as downloaded
-            QSaveFile file{path};
-            if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-                reportFail("Kaon couldn't save %1 to %2: %3"_L1.arg(asset.name, path, file.errorString()));
-        };
-    };
-
-    const auto fail = [reportFail](const QNetworkReply::NetworkError, const QString &errorMessage) {
-        qCWarning(DotNetLog) << ".NET desktop runtime download failed:" << errorMessage;
-        reportFail(errorMessage);
-    };
-
     const auto refresh = [this] { releases().constFirst()->setDownloaded(hasDotnetCached()); };
 
     // The queue runs these one at a time; the second refresh flips downloaded to true.
     const auto assets = releases().constFirst()->assets();
-    DownloadManager::instance()->download(
-        QNetworkRequest{runtimeUrl}, ".NET Runtime 6.0.36"_L1, true, saveTo(m_runtimeZip, assets.at(0)), fail, refresh);
-    DownloadManager::instance()->download(QNetworkRequest{desktopUrl},
-                                          ".NET Desktop Runtime 6.0.36"_L1,
-                                          true,
-                                          saveTo(m_desktopZip, assets.at(1)),
-                                          fail,
-                                          refresh);
+    const auto fetch = [&](const QUrl &url, const QString &name, const QString &path, const ModRelease::Asset &asset) {
+        DownloadManager::FileDownload download;
+        download.request = QNetworkRequest{url};
+        download.prettyName = name;
+        download.file = path;
+        download.algorithm = asset.hashAlgorithm();
+        download.process = [asset](const QString &, qint64 size, const QByteArray &hash) {
+            return asset.checkDownload(size, hash);
+        };
+        download.rejected = reportFail;
+        download.failure = [reportFail](const QNetworkReply::NetworkError error, const QString &errorMessage) {
+            // Whoever cancelled it knows
+            if (error == QNetworkReply::OperationCanceledError)
+                return;
+            qCWarning(DotNetLog) << ".NET desktop runtime download failed:" << errorMessage;
+            reportFail(errorMessage);
+        };
+        download.finally = refresh;
+        DownloadManager::instance()->downloadFile(std::move(download));
+    };
+    fetch(runtimeUrl, ".NET Runtime 6.0.36"_L1, m_runtimeZip, assets.at(0));
+    fetch(desktopUrl, ".NET Desktop Runtime 6.0.36"_L1, m_desktopZip, assets.at(1));
 }
 
 void Dotnet::deleteRelease(ModRelease *release)
@@ -198,20 +195,40 @@ void Dotnet::installModImpl(Game *game, const Game::LaunchOption &exe)
         return;
     }
 
-    const auto target = dotnetDir(game);
-    if (QString error; !Archive::extract(m_runtimeZip, target, &error) || !Archive::extract(m_desktopZip, target, &error))
-    {
-        fail(error);
+    if (isBusyForGame(game))
         return;
-    }
 
-    if (!isInstalledForGame(game))
-    {
-        fail("The .NET runtime was extracted, but it is still missing from %1's prefix."_L1.arg(game->name()));
-        return;
-    }
-
-    Mod::installModImpl(game, exe);
+    // Two big archives. Unpacking them on the UI thread froze the window for seconds.
+    const auto store = static_cast<int>(game->store());
+    const auto settingsId = game->settingsId();
+    const QPointer<Game> guard{game};
+    setBusyForGame(game, true);
+    runInBackground(
+        this,
+        [runtime = m_runtimeZip, desktop = m_desktopZip, target = dotnetDir(game)] {
+            QString error;
+            if (!Archive::extract(runtime, target, &error) || !Archive::extract(desktop, target, &error))
+                return error;
+            return QString{};
+        },
+        [this, guard, store, settingsId, exe](const QString &error) {
+            setBusyForGame(store, settingsId, false);
+            if (!error.isEmpty())
+            {
+                fail(error);
+                return;
+            }
+            // A rescan while it unpacked replaces the Game
+            auto *game = guard ? guard.data() : GamesFilterModel::instance()->gameByIdentity(store, settingsId);
+            if (!game)
+                return;
+            if (!isInstalledForGame(game))
+            {
+                fail("The .NET runtime was extracted, but it is still missing from %1's prefix."_L1.arg(game->name()));
+                return;
+            }
+            Mod::installModImpl(game, exe);
+        });
 }
 
 QList<ModRelease *> Dotnet::releases() const

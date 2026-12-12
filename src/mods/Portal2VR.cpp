@@ -139,34 +139,33 @@ void Portal2VR::installModImpl(Game *game, const Game::LaunchOption &exe)
     if (QFile config{configPath}; config.open(QIODevice::ReadOnly))
         settingsBefore = config.readAll();
 
-    if (!unpackInto(game, exe))
-        return;
-
-    if (!settingsBefore.isEmpty())
-    {
-        QFile config{configPath};
-        const auto shipped = config.open(QIODevice::ReadOnly) ? config.readAll() : QByteArray{};
-        config.close();
-        if (QSaveFile out{configPath};
-            !out.open(QIODevice::WriteOnly) || out.write(keepSettings(settingsBefore, shipped)) < 0 || !out.commit())
-            qCWarning(P2VRLog) << "Could not put the VR settings back in" << configPath;
-    }
-
-    // Portal Stories: Mel needs special configuration to work
-    if (game->id() == "317400"_L1)
-    {
-        QFile config{configPath};
-        if (config.open(QIODevice::ReadOnly))
+    unpackInto(game, exe, [this, exe, configPath, settingsBefore](Game *game) {
+        if (!settingsBefore.isEmpty())
         {
-            const auto updated = applyMelGunOffsets(config.readAll());
+            QFile config{configPath};
+            const auto shipped = config.open(QIODevice::ReadOnly) ? config.readAll() : QByteArray{};
             config.close();
             if (QSaveFile out{configPath};
-                !out.open(QIODevice::WriteOnly) || out.write(updated) != updated.size() || !out.commit())
-                qCWarning(P2VRLog) << "Could not write Portal Stories: Mel settings to" << configPath;
+                !out.open(QIODevice::WriteOnly) || out.write(keepSettings(settingsBefore, shipped)) < 0 || !out.commit())
+                qCWarning(P2VRLog) << "Could not put the VR settings back in" << configPath;
         }
-    }
 
-    Mod::installModImpl(game, exe);
+        // Portal Stories: Mel needs special configuration to work
+        if (game->id() == "317400"_L1)
+        {
+            QFile config{configPath};
+            if (config.open(QIODevice::ReadOnly))
+            {
+                const auto updated = applyMelGunOffsets(config.readAll());
+                config.close();
+                if (QSaveFile out{configPath};
+                    !out.open(QIODevice::WriteOnly) || out.write(updated) != updated.size() || !out.commit())
+                    qCWarning(P2VRLog) << "Could not write Portal Stories: Mel settings to" << configPath;
+            }
+        }
+
+        Mod::installModImpl(game, exe);
+    });
 }
 
 QMap<int, Game::LaunchOption> Portal2VR::acceptableInstallCandidates(const Game *game) const

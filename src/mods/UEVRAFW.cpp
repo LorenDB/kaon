@@ -14,7 +14,6 @@
 #include <QTimer>
 
 #include "Aptabase.h"
-#include "Archive.h"
 #include "Dotnet.h"
 #include "DownloadManager.h"
 #include "GitHub.h"
@@ -408,33 +407,22 @@ void UEVRAFW::downloadRelease(ModRelease *release)
 
     const auto releaseId = release->id();
     const auto asset = release->assets().constFirst();
-    DownloadManager::instance()->download(
-        QNetworkRequest{asset.url},
-        releaseTitle(release),
-        true,
-        [this, releaseId, asset](const QByteArray &data) {
-            const QString targetDir = path(Paths::BasePath) + '/' + QString::number(releaseId);
-            if (QString error;
-                !asset.matches(data, &error) || !Archive::extractFresh(data, targetDir, "UEVRInjector.exe"_L1, &error))
-            {
-                failDownload(error);
-                return;
-            }
-
-            // AFW is inert without PureDark's plugin; refuse a zip that only has stock UEVR files.
-            if (!QFileInfo::exists(targetDir + "/PDAFWPlugin.dll"_L1))
-            {
-                QDir{targetDir}.removeRecursively();
-                failDownload("That download has no PDAFWPlugin.dll in it, so Kaon can't use it as UEVR AFW."_L1);
-                return;
-            }
-
+    const QString targetDir = path(Paths::BasePath) + '/' + QString::number(releaseId);
+    downloadAndUnpack(
+        release,
+        asset,
+        targetDir,
+        "UEVRInjector.exe"_L1,
+        [this, releaseId] {
             // A release refresh may have replaced the ModRelease this download started with.
             if (auto *downloaded = releaseFromId(releaseId))
                 downloaded->setDownloaded(true);
         },
-        [](const QNetworkReply::NetworkError, const QString &errorMessage) {
-            qCWarning(UEVRAFWLog) << "Download UEVR AFW failed:" << errorMessage;
+        [](const QString &dir) {
+            // AFW is inert without PureDark's plugin; refuse a zip that only has stock UEVR files.
+            return QFileInfo::exists(dir + "/PDAFWPlugin.dll"_L1) ?
+                       QString{} :
+                       "That download has no PDAFWPlugin.dll in it, so Kaon can't use it as UEVR AFW."_L1;
         });
 }
 

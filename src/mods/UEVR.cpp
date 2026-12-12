@@ -13,7 +13,6 @@
 #include <memory>
 
 #include "Aptabase.h"
-#include "Archive.h"
 #include "Dotnet.h"
 #include "DownloadManager.h"
 #include "GitHub.h"
@@ -70,26 +69,15 @@ void UEVR::downloadRelease(ModRelease *release)
 
     const auto releaseId = release->id();
     const auto asset = release->assets().constFirst();
-    DownloadManager::instance()->download(
-        QNetworkRequest{asset.url},
-        releaseTitle(release),
-        true,
-        [this, releaseId, asset](const QByteArray &data) {
-            const QString targetDir = path(Paths::UEVRBasePath) + '/' + QString::number(releaseId);
-            if (QString error;
-                !asset.matches(data, &error) || !Archive::extractFresh(data, targetDir, "UEVRInjector.exe"_L1, &error))
-            {
-                failDownload(error);
-                return;
-            }
-
-            // A release refresh may have replaced the ModRelease this download started with.
-            if (auto *downloaded = releaseFromId(releaseId))
-                downloaded->setDownloaded(true);
-        },
-        [](const QNetworkReply::NetworkError error, const QString &errorMessage) {
-            qCWarning(UEVRLog) << "Download UEVR failed:" << errorMessage;
-        });
+    downloadAndUnpack(release,
+                      asset,
+                      path(Paths::UEVRBasePath) + '/' + QString::number(releaseId),
+                      "UEVRInjector.exe"_L1,
+                      [this, releaseId] {
+                          // A release refresh may have replaced the ModRelease this download started with.
+                          if (auto *downloaded = releaseFromId(releaseId))
+                              downloaded->setDownloaded(true);
+                      });
 }
 
 void UEVR::deleteRelease(ModRelease *release)

@@ -162,20 +162,19 @@ void L4D2VR::installModImpl(Game *game, const Game::LaunchOption &exe)
     if (QFile config{configPath}; config.open(QIODevice::ReadOnly))
         settingsBefore = config.readAll();
 
-    if (!unpackInto(game, exe))
-        return;
+    unpackInto(game, exe, [this, exe, configPath, settingsBefore](Game *game) {
+        if (!settingsBefore.isEmpty())
+        {
+            QFile config{configPath};
+            const auto shipped = config.open(QIODevice::ReadOnly) ? config.readAll() : QByteArray{};
+            config.close();
+            if (QSaveFile out{configPath};
+                !out.open(QIODevice::WriteOnly) || out.write(keepSettings(settingsBefore, shipped)) < 0 || !out.commit())
+                qCWarning(L4D2VRLog) << "Could not put the VR settings back in" << configPath;
+        }
 
-    if (!settingsBefore.isEmpty())
-    {
-        QFile config{configPath};
-        const auto shipped = config.open(QIODevice::ReadOnly) ? config.readAll() : QByteArray{};
-        config.close();
-        if (QSaveFile out{configPath};
-            !out.open(QIODevice::WriteOnly) || out.write(keepSettings(settingsBefore, shipped)) < 0 || !out.commit())
-            qCWarning(L4D2VRLog) << "Could not put the VR settings back in" << configPath;
-    }
-
-    Mod::installModImpl(game, exe);
+        Mod::installModImpl(game, exe);
+    });
 }
 
 L4D2VR::L4D2VR(QObject *parent)

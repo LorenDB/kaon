@@ -5,7 +5,7 @@
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QLoggingCategory>
-#include <QSaveFile>
+#include <QPointer>
 #include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
@@ -16,7 +16,9 @@
 
 #include "Aptabase.h"
 #include "Archive.h"
+#include "Background.h"
 #include "DownloadManager.h"
+#include "GamesFilterModel.h"
 #include "GitHub.h"
 
 void GitHubMod::downloadRelease(ModRelease *release)
@@ -32,41 +34,33 @@ void GitHubMod::downloadRelease(ModRelease *release)
         if (asset.url.isEmpty())
             continue;
 
-        DownloadManager::instance()->download(
-            QNetworkRequest{asset.url},
-            releaseTitle(release),
-            true,
-            [this, releaseId, asset](const QByteArray &data) {
-                // A release refresh may have replaced the ModRelease this download started with.
-                const auto release = releaseFromId(releaseId);
-                if (!release)
-                    return;
-
-                if (QString why; !asset.matches(data, &why))
-                {
-                    failDownload(why);
-                    return;
-                }
-
-                // Written in one step: a file that exists is taken to be a finished download
-                QSaveFile file{pathForRelease(release, asset)};
-                if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-                {
-                    failDownload("Kaon couldn't save %1 to %2: %3"_L1.arg(asset.name, file.fileName(), file.errorString()));
-                    return;
-                }
-
-                // A release can be several files (BepInEx has one per platform). It isn't downloaded until all of them
-                // are, or an install waiting on it starts without the file it needs.
-                const auto assets = release->assets();
-                if (std::all_of(assets.cbegin(), assets.cend(), [this, release](const auto &a) {
-                        return QFileInfo::exists(pathForRelease(release, a));
-                    }))
-                    release->setDownloaded(true);
-            },
-            [this](const QNetworkReply::NetworkError error, const QString &errorMessage) {
+        DownloadManager::FileDownload download;
+        download.request = QNetworkRequest{asset.url};
+        download.prettyName = releaseTitle(release);
+        download.file = pathForRelease(release, asset);
+        download.algorithm = asset.hashAlgorithm();
+        download.process = [asset](const QString &, qint64 size, const QByteArray &hash) {
+            return asset.checkDownload(size, hash);
+        };
+        download.success = [this, releaseId] {
+            // A release refresh may have replaced the ModRelease this download started with.
+            const auto release = releaseFromId(releaseId);
+            if (!release)
+                return;
+            // A release can be several files (BepInEx has one per platform). It isn't downloaded until all of them
+            // are, or an install waiting on it starts without the file it needs.
+            const auto assets = release->assets();
+            if (std::all_of(assets.cbegin(), assets.cend(), [this, release](const auto &a) {
+                    return QFileInfo::exists(pathForRelease(release, a));
+                }))
+                release->setDownloaded(true);
+        };
+        download.rejected = [this](const QString &why) { failDownload(why); };
+        download.failure = [this](QNetworkReply::NetworkError error, const QString &errorMessage) {
+            if (error != QNetworkReply::OperationCanceledError)
                 qCWarning(logger()).noquote() << "Download" << displayName() << "failed:" << errorMessage;
-            });
+        };
+        DownloadManager::instance()->downloadFile(std::move(download));
     }
 }
 
@@ -405,61 +399,87 @@ void GitHubZipExtractorMod::uninstallMod(Game *game)
     Mod::uninstallMod(game);
 }
 
-bool GitHubZipExtractorMod::unpackInto(Game *game, const Game::LaunchOption &exe)
+namespace
+{
+    struct Unpacked
+    {
+        bool ok = false;
+        QString error;
+        QStringList names;
+    };
+} // namespace
+
+void GitHubZipExtractorMod::unpackInto(Game *game, const Game::LaunchOption &exe, std::function<void(Game *)> then)
 {
     const auto release = currentRelease();
     if (!release || release->assets().isEmpty())
     {
         fail("%1 has no version to install yet."_L1.arg(displayName()));
-        return false;
+        return;
     }
     const auto asset = chooseAssetToInstall(game, exe);
     if (asset.id == -1)
     {
         fail("This version of %1 has no download that fits %2."_L1.arg(displayName(), game->name()));
-        return false;
+        return;
     }
     const auto archive = pathForRelease(release, asset);
     if (!QFileInfo::exists(archive))
     {
         fail("Download %1 before installing it."_L1.arg(releaseTitle(release)));
-        return false;
+        return;
     }
+    if (isBusyForGame(game))
+        return;
 
     const auto installDir = modInstallDirForGame(game, exe);
-    QString error;
-    QStringList names;
-    if (!Archive::list(archive, &names, &error) || !Archive::extract(archive, installDir, &error))
-    {
-        fail(error);
-        return false;
-    }
+    const auto store = static_cast<int>(game->store());
+    const auto settingsId = game->settingsId();
+    const QPointer<Game> guard{game};
+    setBusyForGame(game, true);
+    runInBackground(
+        this,
+        [archive, installDir] {
+            Unpacked result;
+            result.ok =
+                Archive::list(archive, &result.names, &result.error) && Archive::extract(archive, installDir, &result.error);
+            return result;
+        },
+        [this, guard, store, settingsId, archive, installDir, then = std::move(then)](const Unpacked &result) {
+            setBusyForGame(store, settingsId, false);
+            if (!result.ok)
+            {
+                fail(result.error);
+                return;
+            }
 
-    QSettings settings;
-    settings.beginGroup(settingsGroup());
-    settings.beginGroup(game->settingsId());
-    // Files an older version put there are still this mod's to remove
-    const auto before = settings.value("installedFiles"_L1).toStringList();
-    QSet<QString> installed{before.cbegin(), before.cend()};
-    for (const auto &rawName : std::as_const(names))
-    {
-        auto name = rawName;
-        name.replace('\\'_L1, '/'_L1);
-        // Uninstalling deletes what is listed here. Nothing a zip says may point outside the folder it went into.
-        if (name.isEmpty() || name.startsWith('/'_L1) || name.split('/'_L1).contains(".."_L1))
-        {
-            qCWarning(logger()) << "Ignoring" << rawName << "in" << archive;
-            continue;
-        }
-        installed.insert(installDir + '/' + name);
-    }
-    installed.remove(QString{});
-    settings.setValue("installedFiles"_L1, QStringList{installed.cbegin(), installed.cend()});
-    return true;
+            QSettings settings;
+            settings.beginGroup(settingsGroup());
+            settings.beginGroup(settingsId);
+            // Files an older version put there are still this mod's to remove
+            const auto before = settings.value("installedFiles"_L1).toStringList();
+            QSet<QString> installed{before.cbegin(), before.cend()};
+            for (const auto &rawName : std::as_const(result.names))
+            {
+                auto name = rawName;
+                name.replace('\\'_L1, '/'_L1);
+                // Uninstalling deletes what is listed here. Nothing a zip says may point outside the folder it went into.
+                if (name.isEmpty() || name.startsWith('/'_L1) || name.split('/'_L1).contains(".."_L1))
+                {
+                    qCWarning(logger()) << "Ignoring" << rawName << "in" << archive;
+                    continue;
+                }
+                installed.insert(installDir + '/' + name);
+            }
+            installed.remove(QString{});
+            settings.setValue("installedFiles"_L1, QStringList{installed.cbegin(), installed.cend()});
+
+            if (auto *game = guard ? guard.data() : GamesFilterModel::instance()->gameByIdentity(store, settingsId))
+                then(game);
+        });
 }
 
 void GitHubZipExtractorMod::installModImpl(Game *game, const Game::LaunchOption &exe)
 {
-    if (unpackInto(game, exe))
-        Mod::installModImpl(game, exe);
+    unpackInto(game, exe, [this, exe](Game *game) { Mod::installModImpl(game, exe); });
 }

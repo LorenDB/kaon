@@ -101,19 +101,18 @@ QString UuvrBuild::modInstallDirForGame(const Game *game, const Game::LaunchOpti
 
 void UuvrBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
 {
-    if (!unpackInto(game, exe))
-        return;
+    unpackInto(game, exe, [this, exe](Game *game) {
+        // UUVR is useless without a working BepInEx. If BepInEx was installed outside Kaon (so Bepinex::installModImpl
+        // never ran its own fixups), make sure Mono's doorstop config still works for games with a bundled MonoMod, and
+        // that Unity older than 5.5 gets the entry point those games need.
+        if (!forIl2Cpp() && exe.platform == Game::Platform::Windows)
+        {
+            Bepinex::instance()->ensureDoorstopSearchPath(game, exe);
+            Bepinex::instance()->ensureLegacyEntrypoint(game, exe);
+        }
 
-    // UUVR is useless without a working BepInEx. If BepInEx was installed outside Kaon (so Bepinex::installModImpl
-    // never ran its own fixups), make sure Mono's doorstop config still works for games with a bundled MonoMod, and
-    // that Unity older than 5.5 gets the entry point those games need.
-    if (!forIl2Cpp() && exe.platform == Game::Platform::Windows)
-    {
-        Bepinex::instance()->ensureDoorstopSearchPath(game, exe);
-        Bepinex::instance()->ensureLegacyEntrypoint(game, exe);
-    }
-
-    Mod::installModImpl(game, exe);
+        Mod::installModImpl(game, exe);
+    });
 }
 
 // ------------------------------------------------------------ modern (Mono)

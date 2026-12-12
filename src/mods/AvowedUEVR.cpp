@@ -11,7 +11,6 @@
 #include <QUrl>
 
 #include "Aptabase.h"
-#include "Archive.h"
 #include "Dotnet.h"
 #include "DownloadManager.h"
 #include "GamesFilterModel.h"
@@ -267,58 +266,41 @@ void AvowedUEVR::downloadRelease(ModRelease *release)
     Aptabase::instance()->track("download-"_L1 + settingsGroup(), {{"version"_L1, release->name()}});
 
     const auto releaseId = release->id();
+    // The two files download separately. The release isn't usable until both have landed.
+    const auto landed = [this, releaseId] {
+        if (!QFileInfo::exists(injectorPath(releaseId)) || !QFileInfo::exists(profileZipPath(releaseId)))
+            return;
+        auto *downloaded = releaseFromId(releaseId);
+        if (!downloaded)
+            return;
+        downloaded->setDownloaded(true);
+        if (currentRelease() && currentRelease()->id() == releaseId)
+            installProfileWhereMissing();
+    };
+
     for (const auto &asset : release->assets())
     {
-        DownloadManager::instance()->download(
-            QNetworkRequest{asset.url},
-            releaseTitle(release),
-            true,
-            [this, releaseId, asset](const QByteArray &data) {
-                QString error;
-                if (!asset.matches(data, &error))
-                {
-                    failDownload(error);
-                    return;
-                }
+        if (asset.name.compare("UEVR.zip"_L1, Qt::CaseInsensitive) == 0)
+        {
+            downloadAndUnpack(release, asset, releaseDir(releaseId), "UEVRInjector.exe"_L1, landed);
+            continue;
+        }
 
-                const bool injectorZip = asset.name.compare("UEVR.zip"_L1, Qt::CaseInsensitive) == 0;
-                if (injectorZip)
-                {
-                    if (!Archive::extractFresh(data, releaseDir(releaseId), "UEVRInjector.exe"_L1, &error))
-                    {
-                        failDownload(error);
-                        return;
-                    }
-                }
-                else
-                {
-                    if (!QDir{}.mkpath(basePath()))
-                    {
-                        failDownload("Kaon couldn't save %1."_L1.arg(asset.name));
-                        return;
-                    }
-                    QSaveFile file{profileZipPath(releaseId)};
-                    if (!file.open(QIODevice::WriteOnly) || file.write(data) != data.size() || !file.commit())
-                    {
-                        failDownload("Kaon couldn't save %1."_L1.arg(asset.name));
-                        return;
-                    }
-                }
-
-                // The two files download separately. The release isn't usable until both have landed.
-                if (!QFileInfo::exists(injectorPath(releaseId)) || !QFileInfo::exists(profileZipPath(releaseId)))
-                    return;
-
-                auto *downloaded = releaseFromId(releaseId);
-                if (!downloaded)
-                    return;
-                downloaded->setDownloaded(true);
-                if (currentRelease() && currentRelease()->id() == releaseId)
-                    installProfileWhereMissing();
-            },
-            [this](const QNetworkReply::NetworkError, const QString &errorMessage) {
+        DownloadManager::FileDownload download;
+        download.request = QNetworkRequest{asset.url};
+        download.prettyName = releaseTitle(release);
+        download.file = profileZipPath(releaseId);
+        download.algorithm = asset.hashAlgorithm();
+        download.process = [asset](const QString &, qint64 size, const QByteArray &hash) {
+            return asset.checkDownload(size, hash);
+        };
+        download.success = landed;
+        download.rejected = [this](const QString &why) { failDownload(why); };
+        download.failure = [](QNetworkReply::NetworkError error, const QString &errorMessage) {
+            if (error != QNetworkReply::OperationCanceledError)
                 qCWarning(AvowedUEVRLog) << "Download Avowed VR failed:" << errorMessage;
-            });
+        };
+        DownloadManager::instance()->downloadFile(std::move(download));
     }
 }
 

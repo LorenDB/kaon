@@ -33,6 +33,7 @@ qt_add_qml_module(kaon
 
         qml/components/AutoNumberField.qml
         qml/components/BackBar.qml
+        qml/components/DownloadQueue.qml
         qml/components/Chip.qml
         qml/components/EyeOrder.qml
         qml/components/GlassDialog.qml
@@ -72,6 +73,7 @@ qt_add_qml_module(kaon
         Aptabase.h
         Archive.cpp
         Archive.h
+        Background.h
         DownloadManager.cpp
         DownloadManager.h
         Game.cpp

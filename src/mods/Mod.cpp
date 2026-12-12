@@ -1,13 +1,17 @@
 #include "Mod.h"
 
 #include <QCryptographicHash>
+#include <QDir>
 #include <QFileInfo>
 #include <QJSEngine>
 #include <QLoggingCategory>
 #include <QSettings>
+#include <QStandardPaths>
 #include <QTimer>
 
 #include "Aptabase.h"
+#include "Archive.h"
+#include "DownloadManager.h"
 #include "GameExecutablePickerModel.h"
 #include "GamesFilterModel.h"
 #include "GitHub.h"
@@ -31,28 +35,25 @@ ModRelease::ModRelease(qint64 id,
       m_assets{assets}
 {}
 
-bool ModRelease::Asset::matches(const QByteArray &data, QString *why) const
+QCryptographicHash::Algorithm ModRelease::Asset::hashAlgorithm() const
 {
-    if (size > 0 && data.size() != size)
-    {
-        *why = "The download of %1 was cut short. Check your connection and try again."_L1.arg(name);
-        return false;
-    }
+    return digest.startsWith("sha512:"_L1, Qt::CaseInsensitive) ? QCryptographicHash::Sha512 : QCryptographicHash::Sha256;
+}
+
+QString ModRelease::Asset::checkDownload(qint64 downloadSize, const QByteArray &hexHash) const
+{
+    if (size > 0 && downloadSize != size)
+        return "The download of %1 was cut short. Check your connection and try again."_L1.arg(name);
 
     const auto colon = digest.indexOf(':'_L1);
     const auto algorithm = digest.left(colon).toLower();
-    if (colon > 0 && (algorithm == "sha256"_L1 || algorithm == "sha512"_L1))
+    if (colon > 0 && (algorithm == "sha256"_L1 || algorithm == "sha512"_L1) &&
+        hexHash != digest.mid(colon + 1).toLower().toLatin1())
     {
-        const auto hash = QCryptographicHash::hash(
-            data, algorithm == "sha256"_L1 ? QCryptographicHash::Sha256 : QCryptographicHash::Sha512);
-        if (hash.toHex() != digest.mid(colon + 1).toLower().toLatin1())
-        {
-            *why = "The download of %1 doesn't match the checksum published for it. Try again; if it keeps "
-                   "happening, the file may have been replaced."_L1.arg(name);
-            return false;
-        }
+        return "The download of %1 doesn't match the checksum published for it. Try again; if it keeps happening, the "
+               "file may have been replaced."_L1.arg(name);
     }
-    return true;
+    return {};
 }
 
 void ModRelease::setDownloaded(bool state)
@@ -565,6 +566,45 @@ void Mod::failUninstall(const QString &message)
 {
     qCWarning(logger()).noquote() << message;
     emit uninstallFailed(message);
+}
+
+void Mod::downloadAndUnpack(const ModRelease *release,
+                            const ModRelease::Asset &asset,
+                            const QString &dir,
+                            const QString &mustContain,
+                            std::function<void()> done,
+                            std::function<QString(const QString &dir)> check)
+{
+    DownloadManager::FileDownload download;
+    download.request = QNetworkRequest{asset.url};
+    download.prettyName = releaseTitle(release);
+    // Only kept until it is unpacked
+    download.file = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/downloads/"_L1 +
+                    QString::number(release->id()) + '-' + QFileInfo{asset.name}.fileName();
+    download.keepFile = false;
+    download.algorithm = asset.hashAlgorithm();
+    download.process = [asset, dir, mustContain, check](const QString &path, qint64 size, const QByteArray &hash) {
+        if (auto error = asset.checkDownload(size, hash); !error.isEmpty())
+            return error;
+        if (QString error; !Archive::extractFresh(path, dir, mustContain, &error))
+            return error;
+        if (check)
+        {
+            if (auto error = check(dir); !error.isEmpty())
+            {
+                QDir{dir}.removeRecursively();
+                return error;
+            }
+        }
+        return QString{};
+    };
+    download.success = std::move(done);
+    download.rejected = [this](const QString &why) { failDownload(why); };
+    download.failure = [this](QNetworkReply::NetworkError error, const QString &message) {
+        if (error != QNetworkReply::OperationCanceledError)
+            qCWarning(logger()).noquote() << "Download" << displayName() << "failed:" << message;
+    };
+    DownloadManager::instance()->downloadFile(std::move(download));
 }
 
 void Mod::launchMod(Game *game)

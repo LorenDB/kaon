@@ -182,7 +182,8 @@ GameStatus::GameStatus(QObject *parent)
         if (!dm->background())
             invalidate();
     });
-    connect(dm, &DownloadManager::downloadFailed, this, [this](const QString &name) {
+    // Whatever was waiting to be installed from a download that failed or was cancelled has nothing to install
+    const auto forget = [this](const QString &name) {
         for (auto it = m_pendingDownloads.begin(); it != m_pendingDownloads.end();)
         {
             if (it.value() != name)
@@ -190,13 +191,14 @@ GameStatus::GameStatus(QObject *parent)
                 ++it;
                 continue;
             }
-            // Whatever was waiting to be installed from it has nothing to install
             if (const auto mod = modForKey(it.key().section('/'_L1, 0, 0)))
                 m_installAfterDownload.remove(mod);
             it = m_pendingDownloads.erase(it);
         }
         invalidate();
-    });
+    };
+    connect(dm, &DownloadManager::downloadFailed, this, forget);
+    connect(dm, &DownloadManager::downloadCanceled, this, forget);
 
     connect(GamesFilterModel::instance(), &GamesFilterModel::gamesChanged, this, &GameStatus::invalidate);
     connect(Steam::instance(), &Steam::launchOptionsChanged, this, &GameStatus::invalidate);

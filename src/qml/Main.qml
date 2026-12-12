@@ -43,12 +43,8 @@ ApplicationWindow {
     // afterwards, and the game itself can still be started flat.
     readonly property bool staticVrInstalled: inGame && flatLaunchBlocked(game, GameStatus.revision)
     readonly property string statusText: {
-        if (downloading) {
-            const progress = DownloadManager.progress;
-            return "Downloading " + DownloadManager.currentDownloadName + (progress >= 0 ? " · " + Math.round(progress
-                                                                                                              * 100) + "%" :
-                                                                                           "");
-        }
+        if (downloading)
+            return (DownloadManager.unpacking ? "Unpacking " : "Downloading ") + DownloadManager.currentDownloadName;
         if (Nav.notice !== "")
             return Nav.notice;
         if (Launcher.game && Launcher.game !== root.game) {
@@ -725,12 +721,55 @@ ApplicationWindow {
             }
 
             VText {
+                readonly property real extras: (progressText.visible ? progressText.width + 10 : 0)
+                                               + (queueButton.visible ? queueButton.width + 10 : 0)
+
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.inkMuted
                 elide: Text.ElideRight
                 font.pixelSize: 13
                 text: root.statusText
-                width: Math.min(implicitWidth, root.width / 2 - Theme.button - 40)
+                // The progress and the button beside it keep their room
+                width: Math.min(implicitWidth, root.width / 2 - Theme.button - 40 - extras)
+            }
+
+            // Apart from the name, so a long one doesn't cut it off
+            VText {
+                id: progressText
+
+                anchors.verticalCenter: parent.verticalCenter
+                color: Theme.inkMuted
+                font.pixelSize: 13
+                font.weight: Font.Bold
+                text: Math.round(DownloadManager.progress * 100) + "%"
+                visible: root.downloading && !DownloadManager.unpacking && DownloadManager.progress >= 0
+            }
+
+            // One download is stopped right here. Several get a list, so the right one is stopped.
+            VButton {
+                id: queueButton
+
+                anchors.verticalCenter: parent.verticalCenter
+                enabled: DownloadManager.queue.length > 1 || !DownloadManager.unpacking
+                icon: DownloadManager.queue.length > 1 ? "list" : "x"
+                quiet: true
+                shellStyle: true
+                small: true
+                text: DownloadManager.queue.length > 1 ? DownloadManager.queue.length + " downloads" : "Cancel"
+                visible: root.downloading && DownloadManager.queue.length > 0
+
+                onClicked: {
+                    if (DownloadManager.queue.length > 1)
+                        downloadQueue.open();
+                    else
+                        DownloadManager.cancel(DownloadManager.queue[0].id);
+                }
+
+                DownloadQueue {
+                    id: downloadQueue
+
+                    y: -height - 12
+                }
             }
         }
 

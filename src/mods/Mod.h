@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QCryptographicHash>
 #include <QSet>
 #include <QSortFilterProxyModel>
 #include <QUrl>
@@ -35,9 +36,12 @@ public:
         // "sha256:<hex>" when whoever published the file also published its checksum. Empty otherwise.
         QString digest;
 
-        // Whether data is the file this asset describes: the right size, and the right checksum where there is one.
-        // why says what is wrong, in words meant for the user.
-        bool matches(const QByteArray &data, QString *why) const;
+        // The hash to take while the file arrives: the one its published checksum uses, or SHA-256
+        QCryptographicHash::Algorithm hashAlgorithm() const;
+        // Whether a download of this size and hash (in hex, from hashAlgorithm) is the file this asset describes: the
+        // right size, and the right checksum where there is one. Returns what is wrong, in words meant for the user, or
+        // nothing. Safe to call from any thread.
+        QString checkDownload(qint64 downloadSize, const QByteArray &hexHash) const;
     };
 
     ModRelease(qint64 id,
@@ -369,6 +373,17 @@ protected:
     void failDownload(const QString &message);
     // And for an uninstall that left the mod where it was
     void failUninstall(const QString &message);
+
+    // Downloads asset and unpacks it into dir off the UI thread, replacing whatever dir held. The archive must contain
+    // mustContain. check, if set, runs on the worker thread once the files are there and returns what is wrong with
+    // them, in words meant for the user. A file that can't be used is reported; done runs on this thread once dir
+    // holds the release.
+    void downloadAndUnpack(const ModRelease *release,
+                           const ModRelease::Asset &asset,
+                           const QString &dir,
+                           const QString &mustContain,
+                           std::function<void()> done,
+                           std::function<QString(const QString &dir)> check = {});
 
     // Override this to leave out executables the mod could be installed for, but shouldn't be when there is a better one.
     // Only asked when there is more than one. Must not return an empty list.

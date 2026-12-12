@@ -239,56 +239,55 @@ void BepinexBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
         }
     }
 
-    if (!unpackInto(game, exe))
-        return;
-
-    const auto installDir = modInstallDirForGame(game, exe);
-    if (exe.platform == Game::Platform::Linux)
-    {
-        const auto scriptPath = installDir + "/run_bepinex.sh"_L1;
-        QFile file{scriptPath};
-        const auto perms = file.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther;
-        file.setPermissions(perms);
-        if (file.open(QIODevice::ReadOnly))
+    unpackInto(game, exe, [this, exe, windows](Game *game) {
+        const auto installDir = modInstallDirForGame(game, exe);
+        if (exe.platform == Game::Platform::Linux)
         {
-            auto content = file.readAll();
-            file.close();
-            QString escapedExe;
-            for (const auto c : QFileInfo{exe.executable}.fileName())
+            const auto scriptPath = installDir + "/run_bepinex.sh"_L1;
+            QFile file{scriptPath};
+            const auto perms = file.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther;
+            file.setPermissions(perms);
+            if (file.open(QIODevice::ReadOnly))
             {
-                if (c == u'\\' || c == u'"' || c == u'$' || c == u'`')
-                    escapedExe += u'\\';
-                escapedExe += c;
+                auto content = file.readAll();
+                file.close();
+                QString escapedExe;
+                for (const auto c : QFileInfo{exe.executable}.fileName())
+                {
+                    if (c == u'\\' || c == u'"' || c == u'$' || c == u'`')
+                        escapedExe += u'\\';
+                    escapedExe += c;
+                }
+                content.replace("executable_name=\"\""_ba, "executable_name=\""_ba + escapedExe.toUtf8() + '"');
+                QSaveFile out{scriptPath};
+                if (out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit())
+                    QFile::setPermissions(scriptPath, perms);
             }
-            content.replace("executable_name=\"\""_ba, "executable_name=\""_ba + escapedExe.toUtf8() + '"');
-            QSaveFile out{scriptPath};
-            if (out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit())
-                QFile::setPermissions(scriptPath, perms);
         }
-    }
-    else if (windows)
-    {
-        applyWindowsFixups(game, exe);
-
-        QSettings settings;
-        settings.beginGroup(settingsGroup());
-        settings.beginGroup(game->settingsId());
-        if (!WinePrefix::hasNativeDllOverride(game, doorstopDll))
+        else if (windows)
         {
-            if (QString error; !WinePrefix::setNativeDllOverride(game, doorstopDll, &error))
-            {
-                // unpackInto already recorded the files. Without the override the switch stays off,
-                // so uninstall would never be offered.
-                GitHubZipExtractorMod::uninstallMod(game);
-                fail(error);
-                return;
-            }
-            // Only an override Kaon made is Kaon's to take away again
-            settings.setValue("addedDllOverride"_L1, true);
-        }
-    }
+            applyWindowsFixups(game, exe);
 
-    Mod::installModImpl(game, exe);
+            QSettings settings;
+            settings.beginGroup(settingsGroup());
+            settings.beginGroup(game->settingsId());
+            if (!WinePrefix::hasNativeDllOverride(game, doorstopDll))
+            {
+                if (QString error; !WinePrefix::setNativeDllOverride(game, doorstopDll, &error))
+                {
+                    // unpackInto already recorded the files. Without the override the switch stays off,
+                    // so uninstall would never be offered.
+                    GitHubZipExtractorMod::uninstallMod(game);
+                    fail(error);
+                    return;
+                }
+                // Only an override Kaon made is Kaon's to take away again
+                settings.setValue("addedDllOverride"_L1, true);
+            }
+        }
+
+        Mod::installModImpl(game, exe);
+    });
 }
 
 void BepinexBuild::uninstallMod(Game *game)
@@ -359,8 +358,7 @@ ModRelease::Asset BepinexBuild::chooseAssetToInstall(const Game *game, const Gam
     if (exe.platform == Game::Platform::Linux)
     {
         for (const auto &asset : std::as_const(assets))
-            if (!asset.name.contains("x64"_L1, Qt::CaseInsensitive) &&
-                !asset.name.contains("x86"_L1, Qt::CaseInsensitive))
+            if (!asset.name.contains("x64"_L1, Qt::CaseInsensitive) && !asset.name.contains("x86"_L1, Qt::CaseInsensitive))
                 return asset;
     }
     return {};

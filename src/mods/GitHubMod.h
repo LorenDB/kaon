@@ -64,10 +64,11 @@ protected:
     ~GitHubZipExtractorMod() = default;
 
     virtual QString modInstallDirForGame(const Game *game, const Game::LaunchOption &executable) const;
-    // Unpacks the current release into the game and remembers which files that put there, for uninstalling. Returns
-    // false after reporting why it couldn't. A mod with more to do afterwards calls this, does it, and then calls
-    // Mod::installModImpl().
-    bool unpackInto(Game *game, const Game::LaunchOption &exe);
+    // Unpacks the current release into the game and remembers which files that put there, for uninstalling. The
+    // unpacking happens off the UI thread, with the mod busy for the game meanwhile. then runs once the files are in
+    // place, with the game (a rescan while it unpacked replaces the one passed in); a failure is reported instead. A mod
+    // with more to do afterwards does it in then, and ends by calling Mod::installModImpl().
+    void unpackInto(Game *game, const Game::LaunchOption &exe, std::function<void(Game *)> then);
 
 public slots:
     void uninstallMod(Game *game) override;

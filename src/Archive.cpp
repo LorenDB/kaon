@@ -4,9 +4,9 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
+#include <QMutex>
 #include <QProcess>
 #include <QStandardPaths>
-#include <QTemporaryFile>
 
 Q_LOGGING_CATEGORY(ArchiveLog, "archive")
 
@@ -69,6 +69,9 @@ with zipfile.ZipFile(path) as z:
 
     Unpacker zipUnpacker()
     {
+        // Downloads are unpacked on worker threads, sometimes two at once
+        static QMutex mutex;
+        const QMutexLocker lock{&mutex};
         static Unpacker found;
         if (found.tool != Tool::None)
             return found;
@@ -92,6 +95,9 @@ with zipfile.ZipFile(path) as z:
 
     Unpacker sevenZipUnpacker()
     {
+        // Downloads are unpacked on worker threads, sometimes two at once
+        static QMutex mutex;
+        const QMutexLocker lock{&mutex};
         static Unpacker found;
         if (found.tool != Tool::None)
             return found;
@@ -298,19 +304,6 @@ bool Archive::extractFresh(const QString &archive, const QString &dir, const QSt
     if (hadExisting)
         QDir{backup}.removeRecursively();
     return true;
-}
-
-bool Archive::extractFresh(const QByteArray &archiveData, const QString &dir, const QString &mustContain, QString *error)
-{
-    // Callers that download AFW/UEVR still hand over zip bytes; OptiScaler is saved to disk first as .7z.
-    QTemporaryFile file{QDir::tempPath() + "/kaon-XXXXXX.zip"_L1};
-    if (!file.open() || file.write(archiveData) != archiveData.size() || !file.flush())
-    {
-        qCWarning(ArchiveLog) << "Could not write" << file.fileName() << file.errorString();
-        setError(error, "Kaon couldn't save the download to %1 to unpack it."_L1.arg(QDir::tempPath()));
-        return false;
-    }
-    return extractFresh(file.fileName(), dir, mustContain, error);
 }
 
 bool Archive::list(const QString &archive, QStringList *names, QString *error)
