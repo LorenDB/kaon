@@ -2,6 +2,7 @@
 
 #include <QDateTime>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -176,6 +177,8 @@ namespace
         return true;
     }
 
+    bool prefixInUseFresh(const Game *game);
+
     bool edit(const Game *game, WinePrefix::Hive hive, const std::function<bool(QString *)> &change, QString *error)
     {
         if (!game || game->winePrefix().isEmpty())
@@ -183,7 +186,7 @@ namespace
             *error = "This game has no Wine prefix."_L1;
             return false;
         }
-        if (WinePrefix::inUse(game))
+        if (prefixInUseFresh(game))
         {
             *error = busy;
             return false;
@@ -354,18 +357,17 @@ namespace
     // Every prefix with a Wine process in it right now, each with the environment of one such process: the wineserver's
     // when there is one, since that is the one every other process in the prefix has to agree with.
     //
-    // The library asks about every game whenever anything changes. One look a second is enough when it
-    // found a running prefix, so a click inside that second still sees a game that is actually running.
-    // An empty result is not reused: a wineserver that starts in that second would otherwise look idle,
-    // and an edit written then is thrown away when Proton exits.
+    // The library asks about every game whenever anything changes. Reuse a recent scan across a
+    // library rebuild so checking dozens of games does one /proc walk instead of hundreds.
+    // Actual registry writes bypass the cache via prefixInUseFresh() right before touching a hive.
     const QList<Running> &runningPrefixes(bool refresh)
     {
         static QList<Running> found;
-        static qint64 lookedAt = 0;
-        const auto now = QDateTime::currentMSecsSinceEpoch();
-        if (!refresh && lookedAt != 0 && now >= lookedAt && now - lookedAt < 1000 && !found.isEmpty())
+        static QElapsedTimer clock;
+        const qint64 ttlMs = found.isEmpty() ? 500 : 1000;
+        if (!refresh && clock.isValid() && clock.elapsed() < ttlMs)
             return found;
-        lookedAt = now;
+        clock.restart();
         found.clear();
 
         const auto entries = QDir{"/proc"_L1}.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
@@ -412,6 +414,11 @@ namespace
                 (!running.canonical.isEmpty() && spellings.contains(running.canonical)))
                 return &running;
         return nullptr;
+    }
+
+    bool prefixInUseFresh(const Game *game)
+    {
+        return game && runningIn(game, true) != nullptr;
     }
 } // namespace
 
@@ -591,10 +598,7 @@ bool WinePrefix::inUse(const Game *game)
 {
     if (!game)
         return false;
-    if (runningIn(game, false) != nullptr)
-        return true;
-    // The cached scan did not see this prefix. Look again before anyone writes the registry.
-    return runningIn(game, true) != nullptr;
+    return runningIn(game, false) != nullptr;
 }
 
 bool WinePrefix::hasRunningExecutable(const Game *game, const QStringList &stems)
