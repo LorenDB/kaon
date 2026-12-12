@@ -745,8 +745,18 @@ void VrOverlay::onEventTick()
         return;
 
     pollOverlay(m_mainHandle, false);
+    if (!m_connected)
+        return;
     if (m_thumbHandle != vr::k_ulOverlayHandleInvalid)
         pollOverlay(m_thumbHandle, true);
+    if (!m_connected)
+        return;
+
+    // pollOverlay() can shut down OpenVR (e.g. VREvent_Quit or disabling VR from inside the overlay),
+    // unloading vrclient and invalidating previously fetched interface pointers.
+    overlay = vr::VROverlay();
+    if (overlay == nullptr)
+        return;
 
     const bool visible = overlay->IsDashboardVisible();
     if (visible != m_dashboardVisible)
@@ -977,7 +987,7 @@ void VrOverlay::pollOverlay(vr::VROverlayHandle_t handle, bool thumbnail)
     float lastKeyAge = -1.0f;
 
     vr::VREvent_t event{};
-    while (overlay->PollNextOverlayEvent(handle, &event, sizeof(event)))
+    while (m_connected && overlay->PollNextOverlayEvent(handle, &event, sizeof(event)))
     {
         // Mouse moves stream constantly; everything else is rare enough to
         // trace when diagnosing input issues.
