@@ -21,6 +21,7 @@
 #include <QUrl>
 
 #include "CustomGames.h"
+#include "CustomUEVR.h"
 #include "DownloadManager.h"
 #include "Epic.h"
 #include "GamesFilterModel.h"
@@ -414,12 +415,28 @@ QVariantList GameStatus::steps(Game *game, int) const
         const auto release = mod->currentRelease();
         const bool installable = mod->type() == Mod::Type::Installable;
         if (!release)
-            out << makeStep(key,
-                            mod->displayName(),
-                            "Looking for releases. Check your connection if this doesn't change."_L1,
-                            "wait"_L1,
-                            "refresh"_L1,
-                            "Check again"_L1);
+        {
+            if (mod->userManaged())
+            {
+                auto step = makeStep(key,
+                                     mod->displayName(),
+                                     "No custom UEVR build is installed yet. Pick a UEVR executable from disk, or drop an "
+                                     "extracted UEVR folder into Kaon's custom UEVR folder."_L1,
+                                     "todo"_L1,
+                                     "installCustomUevr"_L1,
+                                     "Install custom UEVR..."_L1);
+                step["secondaryAction"_L1] = "openCustomUevrFolder"_L1;
+                step["secondaryLabel"_L1] = "Open folder"_L1;
+                out << step;
+            }
+            else
+                out << makeStep(key,
+                                mod->displayName(),
+                                "Looking for releases. Check your connection if this doesn't change."_L1,
+                                "wait"_L1,
+                                "refresh"_L1,
+                                "Check again"_L1);
+        }
         else if (installable && mod->isInstalledForGame(game))
         {
             const auto installed = mod->releaseInstalledForGame(game);
@@ -463,7 +480,7 @@ QVariantList GameStatus::steps(Game *game, int) const
                             "install"_L1,
                             "Install"_L1);
         else
-            out << makeStep(key, mod->releaseTitle(release), "Downloaded"_L1, "ok"_L1);
+            out << makeStep(key, mod->releaseTitle(release), mod->userManaged() ? "Installed"_L1 : "Downloaded"_L1, "ok"_L1);
     }
 
     if (const auto step = launchOptionsStep(game); !step.isEmpty())
@@ -815,7 +832,11 @@ QList<Mod *> GameStatus::vrMods(Game *game, int) const
     for (const auto mod : ModsFilterModel::allMods())
         if (mod->providesVr() && mod->isCompatibleWith(game))
             list << mod;
-    std::sort(list.begin(), list.end(), [](Mod *a, Mod *b) { return a->displayName() < b->displayName(); });
+    std::sort(list.begin(), list.end(), [](Mod *a, Mod *b) {
+        if (a->userManaged() != b->userManaged())
+            return !a->userManaged();
+        return a->displayName() < b->displayName();
+    });
     return list;
 }
 
@@ -834,6 +855,9 @@ Mod *GameStatus::preferredMod(Game *game, int) const
     // A mod written for this game beats an engine-wide one, so Avowed starts on its own UEVR build.
     for (const auto mod : mods)
         if (mod->gameSpecific())
+            return mod;
+    for (const auto mod : mods)
+        if (!mod->userManaged())
             return mod;
     return mods.first();
 }
@@ -1093,6 +1117,8 @@ QList<Mod *> GameStatus::allMods() const
     std::stable_sort(list.begin(), list.end(), [](Mod *a, Mod *b) {
         if (a->providesVr() != b->providesVr())
             return a->providesVr();
+        if (a->userManaged() != b->userManaged())
+            return !a->userManaged();
         return a->displayName() < b->displayName();
     });
     return list;
@@ -1122,6 +1148,10 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
                               "Kaon couldn't rename a folder in %1's Engine/Binaries/ThirdParty. Its log has the details: "
                               "~/.cache/LorenDB/Kaon/logs/kaon.log"_L1.arg(game->name()));
     }
+    else if (action == "installCustomUevr"_L1)
+        emit installCustomUevrRequested();
+    else if (action == "openCustomUevrFolder"_L1)
+        CustomUEVR::instance()->openCustomFolder();
     else if (action == "applyAfwConfig"_L1)
     {
         QString error;
@@ -1271,6 +1301,7 @@ void GameStatus::retargetGames(const QList<Game *> &previous, const QList<Game *
 
 void GameStatus::rescanLibraries()
 {
+    CustomUEVR::instance()->refreshReleases();
     for (Store *store : std::initializer_list<Store *>{
              Steam::instance(), Heroic::instance(), Epic::instance(), Itch::instance(), CustomGames::instance()})
         store->scanStore();

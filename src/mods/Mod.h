@@ -98,6 +98,8 @@ class Mod : public QAbstractListModel
     Q_PROPERTY(bool gameSpecific READ gameSpecific CONSTANT FINAL)
     // Optional tools download like other mods. Each game turns one on itself, and it is not a setup step.
     Q_PROPERTY(bool optional READ optional CONSTANT FINAL)
+    // True for mods whose versions are added locally by the user rather than downloaded from GitHub.
+    Q_PROPERTY(bool userManaged READ userManaged CONSTANT FINAL)
     // Which VR runtime this tool works with, e.g. "OpenVR" or "OpenXR". Empty when the mod isn't a
     // runtime-specific tool. Shown as "Name · Runtime" on the game's page so players know what each tool supports.
     Q_PROPERTY(QString vrRuntime READ vrRuntime CONSTANT FINAL)
@@ -152,6 +154,7 @@ public:
     // an engine, such as UEVR.
     virtual bool gameSpecific() const { return false; }
     virtual bool optional() const { return false; }
+    virtual bool userManaged() const { return false; }
     virtual QString vrRuntime() const { return {}; }
     virtual bool supportsPlugins() const { return false; }
     virtual bool supportsProfiles() const { return false; }
@@ -288,7 +291,7 @@ public:
     Q_INVOKABLE ModRelease *releaseInstalledForGame(const Game *game);
     // What to call a release where the mod isn't named next to it. "UEVR 1.05" stays as it is; a bare "0.4.0" becomes
     // "UUVR 0.4.0".
-    Q_INVOKABLE QString releaseTitle(const ModRelease *release) const;
+    Q_INVOKABLE virtual QString releaseTitle(const ModRelease *release) const;
     // The other way round, for right beside the mod's name: "UEVR 1.05" becomes "1.05"
     Q_INVOKABLE QString releaseLabel(const ModRelease *release) const;
 
@@ -360,6 +363,9 @@ protected:
     {
         return all;
     }
+
+    // Clears the selected release when no versions remain (e.g. after deleting the last custom build).
+    void clearCurrentRelease();
 
     // Use this if you need to have whatever the settings had at startup, e.g. if you need to download release information
     // before you can build the release list

@@ -103,6 +103,7 @@ public:
 signals:
     void changed();
     void chooseExecutable(GameExecutablePickerModel *model);
+    void installCustomUevrRequested();
     // A step's action didn't work, and the checklist can't say why
     void actionFailed(const QString &title, const QString &message);
     // Something worth a line in the status strip, not a dialog. kind is "ok", "warn", or "fail".

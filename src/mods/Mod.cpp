@@ -291,6 +291,19 @@ void Mod::setCurrentRelease(const int id)
     settings.setValue("currentRelease"_L1, id);
 }
 
+void Mod::clearCurrentRelease()
+{
+    if (m_currentRelease)
+    {
+        m_currentRelease = nullptr;
+        emit currentReleaseChanged(nullptr);
+    }
+
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.remove("currentRelease"_L1);
+}
+
 void Mod::installModImpl(Game *game, const Game::LaunchOption &exe)
 {
     if (!QFileInfo::exists(exe.executable))
@@ -449,7 +462,7 @@ bool ModReleaseFilter::filterAcceptsRow(int row, const QModelIndex &parent) cons
     const auto release =
         m_mod->releaseFromId(sourceModel()->data(sourceModel()->index(row, 0, parent), Mod::Roles::Id).toInt());
 
-    if (!release || release->assets().isEmpty())
+    if (!release || (!release->downloaded() && release->assets().isEmpty()))
         return false;
     if (!m_showNightlies && release->nightly())
         return false;

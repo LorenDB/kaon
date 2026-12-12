@@ -117,6 +117,8 @@ qt_add_qml_module(kaon
         mods/ModConfig.h
         mods/Bepinex.cpp
         mods/Bepinex.h
+        mods/CustomUEVR.cpp
+        mods/CustomUEVR.h
         mods/CyberpunkVR.cpp
         mods/CyberpunkVR.h
         mods/Dotnet.cpp
