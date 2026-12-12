@@ -12,7 +12,7 @@ public:
     void refreshReleases() final;
     // The config file from the release installed for this game, read from the cached zip. Empty, with error set, when
     // that copy isn't on disk.
-    QByteArray readShippedConfig(const Game *game, QString *error);
+    virtual QByteArray readShippedConfig(const Game *game, QString *error);
 
 public slots:
     void downloadRelease(ModRelease *release) final;

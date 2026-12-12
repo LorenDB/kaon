@@ -312,9 +312,9 @@ void AvowedUEVR::downloadRelease(ModRelease *release)
                 auto *downloaded = releaseFromId(releaseId);
                 if (!downloaded)
                     return;
+                downloaded->setDownloaded(true);
                 if (currentRelease() && currentRelease()->id() == releaseId)
                     installProfileWhereMissing();
-                downloaded->setDownloaded(true);
             },
             [this](const QNetworkReply::NetworkError, const QString &errorMessage) {
                 qCWarning(AvowedUEVRLog) << "Download Avowed VR failed:" << errorMessage;
@@ -329,9 +329,13 @@ void AvowedUEVR::deleteRelease(ModRelease *release)
 
     const auto dir = releaseDir(release->id());
     const auto zip = profileZipPath(release->id());
-    const bool dirGone = !QFileInfo::exists(dir) || QDir{dir}.removeRecursively();
-    const bool zipGone = !QFileInfo::exists(zip) || QFile::remove(zip);
-    if (dirGone && zipGone)
+    if (QFileInfo::exists(dir))
+        QDir{dir}.removeRecursively();
+    if (QFileInfo::exists(zip))
+        QFile::remove(zip);
+    const bool stillDownloaded =
+        QFileInfo::exists(injectorPath(release->id())) && QFileInfo::exists(profileZipPath(release->id()));
+    if (!stillDownloaded)
         release->setDownloaded(false);
 }
 

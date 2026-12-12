@@ -360,7 +360,9 @@ void GitHubZipExtractorMod::uninstallMod(Game *game)
             continue;
         if (file.endsWith('/'))
         {
-            dirs << file;
+            const auto clean = QDir::cleanPath(file);
+            if (!clean.isEmpty() && !dirs.contains(clean))
+                dirs << clean;
             continue;
         }
         if (QFileInfo::exists(file) && !QFile{file}.remove())
@@ -444,12 +446,14 @@ bool GitHubZipExtractorMod::unpackInto(Game *game, const Game::LaunchOption &exe
     // Files an older version put there are still this mod's to remove
     const auto before = settings.value("installedFiles"_L1).toStringList();
     QSet<QString> installed{before.cbegin(), before.cend()};
-    for (const auto &name : std::as_const(names))
+    for (const auto &rawName : std::as_const(names))
     {
+        auto name = rawName;
+        name.replace('\\'_L1, '/'_L1);
         // Uninstalling deletes what is listed here. Nothing a zip says may point outside the folder it went into.
-        if (name.startsWith('/'_L1) || name.split('/'_L1).contains(".."_L1))
+        if (name.isEmpty() || name.startsWith('/'_L1) || name.split('/'_L1).contains(".."_L1))
         {
-            qCWarning(logger()) << "Ignoring" << name << "in" << archive;
+            qCWarning(logger()) << "Ignoring" << rawName << "in" << archive;
             continue;
         }
         installed.insert(installDir + '/' + name);

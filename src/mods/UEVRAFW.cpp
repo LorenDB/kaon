@@ -610,13 +610,16 @@ void UEVRAFW::parseReleaseInfoJson()
                 .digest = asset["digest"_L1].toString(),
             });
 
+            const bool prerelease = release["prerelease"_L1].toBool();
             parsed.push_back(new ModRelease{
-                id, releaseName + " - "_L1 + variantLabel, timestamp, false, false, downloaded, assets, this});
+                id, releaseName + " - "_L1 + variantLabel, timestamp, false, prerelease, downloaded, assets, this});
         }
     };
 
     for (const auto &release : releases.array())
     {
+        if (release["draft"_L1].toBool())
+            continue;
         appendVariant(release, "UEVR-nightly_AFW_"_L1, "nightly"_L1, "nightly (UE <=5.4)"_L1);
         appendVariant(release, "UEVR-joeyhodge_AFW_"_L1, "joeyhodge"_L1, "joeyhodge (UE 5.5-5.8)"_L1);
     }

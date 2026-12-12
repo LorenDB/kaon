@@ -450,6 +450,17 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
             return;
         }
 
+        // Cyberpunk VR Port warns that a DXGI proxy (OptiScaler) fights over the same engine hooks.
+        if (QFileInfo::exists(dir + "/powrprof.dll"_L1) &&
+            QFileInfo::exists(QDir::cleanPath(dir + "/../../cyberpunkvrport/cyberpunkvrport.dll"_L1)))
+        {
+            done(false,
+                 "%1 has Cyberpunk VR Port installed, which conflicts with OptiScaler's dxgi.dll hook."_L1.arg(exeName),
+                 {},
+                 {},
+                 false);
+            return;
+        }
         // VR Performance Toolkit also installs a dxgi.dll. They cannot share the slot. The recorded path was read
         // on the UI thread before this worker started.
         if (QFileInfo::exists(dir + "/vrperfkit.yml"_L1) && QFileInfo::exists(dllDest) && recordedPath != dllDest)

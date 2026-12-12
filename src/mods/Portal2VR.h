@@ -33,6 +33,7 @@ public:
     virtual bool isInstalledForGame(const Game *game) const override;
     QString configFileForGame(const Game *game) const final;
     QString shippedConfigMember() const final { return "VR/config.txt"_L1; }
+    QByteArray readShippedConfig(const Game *game, QString *error) final;
 
     virtual QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const override;
 

@@ -38,6 +38,30 @@ namespace
             merged += newline;
         return merged + missing;
     }
+
+    // Applying fixes shown here: https://steamcommunity.com/sharedfiles/filedetails/?id=3037963726
+    QByteArray applyMelGunOffsets(const QByteArray &raw)
+    {
+        static const QMap<QString, QString> replacements{
+            {"ViewmodelPosCustomOffsetX=0.0"_L1, "ViewmodelPosCustomOffsetX=12"_L1},
+            {"ViewmodelPosCustomOffsetY=0.0"_L1, "ViewmodelPosCustomOffsetY=10"_L1},
+            {"ViewmodelPosCustomOffsetZ=0.0"_L1, "ViewmodelPosCustomOffsetZ=-10"_L1},
+            {"ViewmodelAngCustomOffsetX=0.0"_L1, "ViewmodelAngCustomOffsetX=-10"_L1},
+            {"ViewmodelAngCustomOffsetY=0.0"_L1, "ViewmodelAngCustomOffsetY=-18"_L1},
+            {"ViewmodelAngCustomOffsetZ=0.0"_L1, "ViewmodelAngCustomOffsetZ=0.0"_L1},
+        };
+        const QString newline = raw.contains("\r\n") ? "\r\n"_L1 : "\n"_L1;
+        auto lines = QString::fromUtf8(raw).split('\n'_L1);
+        for (auto &line : lines)
+        {
+            const auto trimmed = line.trimmed();
+            if (const auto it = replacements.constFind(trimmed); it != replacements.cend())
+                line = it.value();
+            else if (line.endsWith('\r'_L1))
+                line.chop(1);
+        }
+        return lines.join(newline).toUtf8();
+    }
 } // namespace
 
 Portal2VR *Portal2VR::instance()
@@ -90,6 +114,14 @@ QString Portal2VR::configFileForGame(const Game *game) const
     return {};
 }
 
+QByteArray Portal2VR::readShippedConfig(const Game *game, QString *error)
+{
+    auto bytes = GitHubZipExtractorMod::readShippedConfig(game, error);
+    if (!bytes.isEmpty() && game && game->id() == "317400"_L1)
+        bytes = applyMelGunOffsets(bytes);
+    return bytes;
+}
+
 bool Portal2VR::isInstalledForGame(const Game *game) const
 {
     if (!game)
@@ -123,36 +155,14 @@ void Portal2VR::installModImpl(Game *game, const Game::LaunchOption &exe)
     // Portal Stories: Mel needs special configuration to work
     if (game->id() == "317400"_L1)
     {
-        // Applying fixes shown here: https://steamcommunity.com/sharedfiles/filedetails/?id=3037963726
         QFile config{configPath};
         if (config.open(QIODevice::ReadOnly))
         {
-            QStringList lines;
-            while (!config.atEnd())
-                lines << config.readLine().trimmed();
+            const auto updated = applyMelGunOffsets(config.readAll());
             config.close();
-
-            static const QMap<QString, QString> replacements{
-                {"ViewmodelPosCustomOffsetX=0.0", "ViewmodelPosCustomOffsetX=12"},
-                {"ViewmodelPosCustomOffsetY=0.0", "ViewmodelPosCustomOffsetY=10"},
-                {"ViewmodelPosCustomOffsetZ=0.0", "ViewmodelPosCustomOffsetZ=-10"},
-                {"ViewmodelAngCustomOffsetX=0.0", "ViewmodelAngCustomOffsetX=-10"},
-                {"ViewmodelAngCustomOffsetY=0.0", "ViewmodelAngCustomOffsetY=-18"},
-                {"ViewmodelAngCustomOffsetZ=0.0", "ViewmodelAngCustomOffsetZ=0.0"},
-            };
-
-            if (config.open(QIODevice::WriteOnly))
-            {
-                QTextStream out{&config};
-                for (const auto &line : std::as_const(lines))
-                {
-                    if (replacements.contains(line))
-                        out << replacements[line] << '\n';
-                    else
-                        out << line + '\n';
-                }
-                config.close();
-            }
+            if (QSaveFile out{configPath};
+                !out.open(QIODevice::WriteOnly) || out.write(updated) != updated.size() || !out.commit())
+                qCWarning(P2VRLog) << "Could not write Portal Stories: Mel settings to" << configPath;
         }
     }
 
@@ -161,7 +171,7 @@ void Portal2VR::installModImpl(Game *game, const Game::LaunchOption &exe)
 
 QMap<int, Game::LaunchOption> Portal2VR::acceptableInstallCandidates(const Game *game) const
 {
-    if (game->store() != Game::Store::Steam || (game->id() != "620"_L1 && game->id() != "317400"_L1))
+    if (!game || game->store() != Game::Store::Steam || (game->id() != "620"_L1 && game->id() != "317400"_L1))
         return {};
 
     return GitHubZipExtractorMod::acceptableInstallCandidates(game);

@@ -302,23 +302,15 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
 
             QString error;
             QStringList names;
-            if (!Archive::list(archive, &names, &error) || !Archive::extract(archive, installDir, &error))
+            if (!Archive::list(archive, &names, &error))
             {
                 done(false, error, {});
                 return;
             }
 
-            const auto plugin = Game::resolveWindowsPath(installDir, "cyberpunkvrport/cyberpunkvrport.dll"_L1);
-            const auto loader = Game::resolveWindowsPath(installDir, "bin/x64/powrprof.dll"_L1);
-            if (!QFileInfo::exists(plugin) || !QFileInfo::exists(loader))
-            {
-                done(false,
-                     "This download did not unpack cyberpunkvrport/cyberpunkvrport.dll and bin/x64/powrprof.dll."_L1,
-                     {});
-                return;
-            }
-
-            QSet<QString> installed{priorFiles.cbegin(), priorFiles.cend()};
+            // Record which archive targets did not already exist so a failed/partial extraction can roll them back.
+            QStringList candidatePaths;
+            QStringList newlyCreated;
             for (const auto &rawName : std::as_const(names))
             {
                 const auto name = QString{rawName}.replace('\\'_L1, '/'_L1);
@@ -327,8 +319,40 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
                     qCWarning(CyberpunkVRLog) << "Ignoring" << rawName << "in" << archive;
                     continue;
                 }
-                installed.insert(installDir + '/'_L1 + name);
+                const auto full = installDir + '/'_L1 + name;
+                candidatePaths << full;
+                if (!name.endsWith('/'_L1) && !QFileInfo::exists(full))
+                    newlyCreated << full;
             }
+
+            const auto rollbackNew = [&newlyCreated, &installDir] {
+                for (const auto &file : std::as_const(newlyCreated))
+                    if (QFileInfo::exists(file))
+                        QFile::remove(file);
+                removeEmptyParents(newlyCreated, installDir);
+            };
+
+            if (!Archive::extract(archive, installDir, &error))
+            {
+                rollbackNew();
+                done(false, error, {});
+                return;
+            }
+
+            const auto plugin = Game::resolveWindowsPath(installDir, "cyberpunkvrport/cyberpunkvrport.dll"_L1);
+            const auto loader = Game::resolveWindowsPath(installDir, "bin/x64/powrprof.dll"_L1);
+            if (!QFileInfo::exists(plugin) || !QFileInfo::exists(loader))
+            {
+                rollbackNew();
+                done(false,
+                     "This download did not unpack cyberpunkvrport/cyberpunkvrport.dll and bin/x64/powrprof.dll."_L1,
+                     {});
+                return;
+            }
+
+            QSet<QString> installed{priorFiles.cbegin(), priorFiles.cend()};
+            for (const auto &full : std::as_const(candidatePaths))
+                installed.insert(full);
             installed.remove(QString{});
             done(true, {}, QStringList{installed.cbegin(), installed.cend()});
         });

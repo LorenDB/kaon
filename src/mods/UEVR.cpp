@@ -248,7 +248,12 @@ void UEVR::parseReleaseInfoJson()
 
     QList<ModRelease *> parsed;
     const auto parseRelease = [this, &parsed](const QJsonValue &json, bool nightly) {
+        if (json["draft"_L1].toBool())
+            return;
         auto name = json["name"_L1].toString();
+        if (name.isEmpty())
+            name = json["tag_name"_L1].toString();
+        const bool prerelease = json["prerelease"_L1].toBool();
 
         // Shorten the git hash in nightly release names for display purposes
         static const QRegularExpression rx(R"(^UEVR Nightly \d+ \([0-9a-f]{40}\)$)"_L1,
@@ -282,7 +287,7 @@ void UEVR::parseReleaseInfoJson()
 
         // A release without UEVR.zip has nothing to run, and must never end up as the current one
         if (!assets.isEmpty())
-            parsed.push_back(new ModRelease{id, name, timestamp, nightly, false, downloaded, assets, this});
+            parsed.push_back(new ModRelease{id, name, timestamp, nightly, prerelease, downloaded, assets, this});
     };
 
     for (const auto &release : releases)

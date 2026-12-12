@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -396,6 +397,44 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
     if (!settled)
         return "That ZIP has no config.txt in it, so Kaon can't use it as a UEVR profile."_L1;
 
+    // Snapshot existing profile files (excluding plugins/ and sdkdump/) so stale files from an older
+    // profile are removed after the new profile copies in cleanly.
+    QStringList previousFiles;
+    QStringList previousDirs;
+    for (const auto &dir : dirs)
+    {
+        const auto topEntries =
+            QDir{dir}.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const auto &name : topEntries)
+        {
+            if (name.compare("plugins"_L1, Qt::CaseInsensitive) == 0 ||
+                name.compare("sdkdump"_L1, Qt::CaseInsensitive) == 0 || name.endsWith(".kaon-bak"_L1))
+                continue;
+            const auto path = QDir::cleanPath(dir + '/'_L1 + name);
+            if (QFileInfo{path}.isDir())
+            {
+                previousDirs << path;
+                QDirIterator it{path,
+                                QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot,
+                                QDirIterator::Subdirectories};
+                while (it.hasNext())
+                {
+                    const auto child = QDir::cleanPath(it.next());
+                    if (child.endsWith(".kaon-bak"_L1))
+                        continue;
+                    if (QFileInfo{child}.isDir())
+                        previousDirs << child;
+                    else
+                        previousFiles << child;
+                }
+            }
+            else
+            {
+                previousFiles << path;
+            }
+        }
+    }
+
     QStringList created;
     QStringList backups;
     for (const auto &dir : dirs)
@@ -407,6 +446,22 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
         }
     }
     commitProfileImport(backups);
+
+    QSet<QString> kept;
+    for (const auto &file : std::as_const(created))
+        kept.insert(QDir::cleanPath(file));
+    for (const auto &file : std::as_const(backups))
+        kept.insert(QDir::cleanPath(file));
+    for (const auto &oldFile : std::as_const(previousFiles))
+        if (!kept.contains(oldFile))
+            QFile::remove(oldFile);
+    std::sort(previousDirs.begin(), previousDirs.end(), [](const auto &l, const auto &r) {
+        return l.count('/'_L1) > r.count('/'_L1);
+    });
+    for (const auto &oldDir : std::as_const(previousDirs))
+        if (QDir d{oldDir}; d.exists() && d.isEmpty())
+            d.rmdir(oldDir);
+
     qCInfo(UevrProfilesLog) << "Imported UEVR profile" << picked.fileName() << "for" << (game ? game->name() : QString{});
     return {};
 }

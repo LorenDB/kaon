@@ -136,8 +136,15 @@ namespace
     QString appIdText(const QJsonValue &value)
     {
         if (value.isDouble())
-            return QString::number(static_cast<qint64>(value.toDouble()));
-        return value.toString().trimmed();
+        {
+            const auto id = static_cast<qint64>(value.toDouble());
+            return id > 0 ? QString::number(id) : QString{};
+        }
+        const auto text = value.toString().trimmed();
+        bool ok = false;
+        if (const auto id = text.toLongLong(&ok); ok && id <= 0)
+            return {};
+        return text;
     }
 
     QUrl profileFileUrl(const QString &archive)
