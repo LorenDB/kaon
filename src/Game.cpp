@@ -427,6 +427,21 @@ namespace
                 xess = lower.startsWith("xess"_L1);
         }
     }
+
+    bool dirHasUnrealShippingExecutable(const QString &dir)
+    {
+        const auto exes = QDir{dir}.entryList({"*.exe"_L1}, QDir::Files);
+        return std::any_of(exes.cbegin(), exes.cend(), [](const QString &name) {
+            return !Game::isUnrealHelperExecutable(name) && name.contains("Shipping"_L1, Qt::CaseInsensitive);
+        });
+    }
+
+    bool dirHasUnrealGameExecutable(const QString &dir)
+    {
+        const auto exes = QDir{dir}.entryList({"*.exe"_L1}, QDir::Files);
+        return std::any_of(
+            exes.cbegin(), exes.cend(), [](const QString &name) { return !Game::isUnrealHelperExecutable(name); });
+    }
 } // namespace
 
 Game::Game(QObject *parent)
@@ -554,6 +569,15 @@ QStringList Game::layoutRoots() const
     return roots;
 }
 
+bool Game::isUnrealHelperExecutable(const QString &fileName)
+{
+    const auto lower = fileName.toLower();
+    return lower.contains("crashreport"_L1) || lower.contains("crashsender"_L1) || lower.contains("prereq"_L1) ||
+           lower.contains("cefsubprocess"_L1) || lower.contains("epicwebhelper"_L1) ||
+           lower.contains("shadercompileworker"_L1) || lower.contains("unrealpak"_L1) ||
+           lower.contains("bootstrappackagedgame"_L1);
+}
+
 QStringList Game::unrealBinaryDirs() const
 {
     QStringList found;
@@ -563,18 +587,33 @@ QStringList Game::unrealBinaryDirs() const
     // A game that has both builds is started from the 64-bit one
     for (const auto platform : {"Binaries/Win64"_L1, "Binaries/Win32"_L1})
     {
+        QStringList engineDirs;
         for (const auto &root : layoutRoots())
         {
             for (const auto &project : QDir{root}.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot))
             {
-                // Engine/Binaries holds the crash reporter, not the game
-                if (project.fileName().compare("Engine"_L1, Qt::CaseInsensitive) == 0)
-                    continue;
                 const QDir binaries{resolveWindowsPath(project.absoluteFilePath(), platform)};
-                if (binaries.exists() && !binaries.entryList({"*.exe"_L1}, QDir::Files).isEmpty() &&
-                    !found.contains(binaries.absolutePath()))
-                    found << binaries.absolutePath();
+                if (!binaries.exists())
+                    continue;
+                const auto path = binaries.absolutePath();
+                // Engine/Binaries usually holds only CrashReportClient and helpers, so ignore it unless it ships an
+                // actual Shipping game binary (modular UE builds like Satisfactory, or Blueprint-only projects).
+                if (project.fileName().compare("Engine"_L1, Qt::CaseInsensitive) == 0)
+                {
+                    if (dirHasUnrealShippingExecutable(path) && !engineDirs.contains(path))
+                        engineDirs << path;
+                    continue;
+                }
+                if (dirHasUnrealGameExecutable(path) && !found.contains(path))
+                    found << path;
             }
+        }
+        const bool projectHasShipping = std::any_of(found.cbegin(), found.cend(), dirHasUnrealShippingExecutable);
+        if (!projectHasShipping)
+        {
+            for (const auto &dir : std::as_const(engineDirs))
+                if (!found.contains(dir))
+                    found << dir;
         }
         if (!found.isEmpty())
             break;
@@ -602,11 +641,7 @@ QString Game::windowsBinaryDir(const LaunchOption &exe) const
         QStringList shipping;
         for (const auto &dir : found)
         {
-            const auto exes = QDir{dir}.entryList({"*.exe"_L1}, QDir::Files);
-            const auto hasShipping = std::any_of(exes.cbegin(), exes.cend(), [](const QString &name) {
-                return name.contains("Shipping"_L1, Qt::CaseInsensitive);
-            });
-            if (hasShipping)
+            if (dirHasUnrealShippingExecutable(dir))
                 shipping << dir;
         }
         if (shipping.size() == 1)

@@ -1,7 +1,5 @@
 #include "Launcher.h"
 
-#include <QDir>
-#include <QFile>
 #include <QLoggingCategory>
 #include <QSettings>
 
@@ -17,59 +15,14 @@ namespace
     const auto pollIntervalMs = 500;
     const auto maxPollAttempts = 240; // 120 seconds
 
-    // Whether one of the Windows binaries UEVR would inject into is running. Falls back to any Wine
-    // process in the prefix when the game has no Windows executable Kaon can name.
+    // Whether one of the Windows binaries UEVR would inject into is running in the game's prefix.
+    // Falls back to any Wine process in the prefix when the game has no Windows executable Kaon can name.
     bool gameBinaryRunning(Game *game)
     {
         if (!game)
             return false;
 
-        const auto stems = UevrPlugins::exeStems(game);
-        if (stems.isEmpty())
-            return WinePrefix::inUse(game);
-
-        QList<QByteArray> needles;
-        for (const auto &stem : stems)
-            needles << (stem + ".exe"_L1).toLower().toUtf8();
-
-        const auto entries = QDir{"/proc"_L1}.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        for (const auto &pid : entries)
-        {
-            bool numeric = false;
-            pid.toLongLong(&numeric);
-            if (!numeric)
-                continue;
-
-            QFile cmdline{"/proc/"_L1 + pid + "/cmdline"_L1};
-            if (!cmdline.open(QIODevice::ReadOnly))
-                continue;
-            const auto raw = cmdline.readAll().toLower();
-            if (raw.isEmpty())
-                continue;
-
-            for (const auto &needle : std::as_const(needles))
-            {
-                if (raw.contains(needle))
-                    return true;
-            }
-
-            // Short process names are cut to 15 characters, so a truncated game binary still
-            // starts with what comm holds. Short names like "wine" never start a game stem.
-            QFile comm{"/proc/"_L1 + pid + "/comm"_L1};
-            if (comm.open(QIODevice::ReadOnly))
-            {
-                const auto shortName = comm.readAll().trimmed().toLower();
-                if (shortName.size() >= 4)
-                {
-                    for (const auto &stem : stems)
-                    {
-                        if (stem.toLower().toUtf8().startsWith(shortName))
-                            return true;
-                    }
-                }
-            }
-        }
-        return false;
+        return WinePrefix::hasRunningExecutable(game, UevrPlugins::exeStems(game));
     }
 } // namespace
 

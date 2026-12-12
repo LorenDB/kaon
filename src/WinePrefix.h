@@ -27,6 +27,9 @@ namespace WinePrefix
     bool isSetUp(const Game *game);
     // Whether a Wine process is running in the prefix
     bool inUse(const Game *game);
+    // Whether one of the given Windows executable stems is running as a Wine process in the game's prefix.
+    // Falls back to inUse(game) when stems is empty.
+    bool hasRunningExecutable(const Game *game, const QStringList &stems);
     // Every prefix on this machine that has one, to notice a game starting or quitting
     QStringList prefixesInUse();
     // The environment of a Wine process running in the prefix, the wineserver's when there is one. Empty when

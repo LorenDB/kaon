@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <functional>
 
+#include "Flatpak.h"
 #include "Game.h"
 
 Q_LOGGING_CATEGORY(WinePrefixLog, "wineprefix")
@@ -229,6 +230,12 @@ namespace
         add(game->winePrefix());
         // A Flatpak game sees its prefix under the sandbox's path
         add(game->sandboxWinePrefix());
+        if (!game->flatpakAppId().isEmpty())
+        {
+            for (const auto &needle :
+                 Flatpak::prefixNeedles(game->flatpakAppId(), game->sandboxWinePrefix(), game->winePrefix()))
+                add(needle);
+        }
         return paths;
     }
 
@@ -249,16 +256,71 @@ namespace
         return f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray{};
     }
 
-    // WINEPREFIX exported in a shell profile is in the environment of everything that person runs. Only a Wine process
-    // means the prefix is open.
-    bool looksLikeWine(const QString &pid)
+    QByteArray argvAt(const QByteArray &cmdline, int index)
     {
-        if (QFileInfo{QFile::symLinkTarget("/proc/"_L1 + pid + "/exe"_L1)}.fileName().startsWith("wine"_L1))
+        qsizetype start = 0;
+        for (int i = 0; i < index; ++i)
+        {
+            const auto nul = cmdline.indexOf('\0', start);
+            if (nul < 0)
+                return {};
+            start = nul + 1;
+        }
+        if (start >= cmdline.size())
+            return {};
+        const auto end = cmdline.indexOf('\0', start);
+        return cmdline.mid(start, end < 0 ? -1 : end - start);
+    }
+
+    QByteArray pathBaseName(const QByteArray &path)
+    {
+        const auto slash = qMax(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+        return slash < 0 ? path : path.mid(slash + 1);
+    }
+
+    // Extracts the lowercase filename (e.g. "factorygamesteam-win64-shipping.exe") from a Wine argv[0] or path token.
+    // Wine copies the whole Windows command line (with spaces and optional quotes) into argv[0].
+    QByteArray windowsExecutableName(QByteArray token)
+    {
+        token = token.trimmed();
+        if (token.startsWith('"'))
+        {
+            const auto close = token.indexOf('"', 1);
+            if (close > 1)
+                token = token.mid(1, close - 1);
+            else
+                token.remove(0, 1);
+        }
+        for (qsizetype from = 0;;)
+        {
+            const auto at = token.indexOf(".exe", from);
+            if (at < 0)
+                return {};
+            const auto end = at + 4;
+            if (end == token.size() || token.at(end) == ' ' || token.at(end) == '\t' || token.at(end) == '"')
+                return pathBaseName(token.left(end));
+            from = at + 1;
+        }
+    }
+
+    // WINEPREFIX exported in a shell profile is in the environment of everything that person runs, and wrappers like
+    // reaper, pressure-vessel, and proton carry the game's .exe in their arguments before Wine starts. Only an actual
+    // Wine process means the prefix is open.
+    bool looksLikeWine(const QString &pid, const QByteArray &lowerCmdline = {})
+    {
+        if (QFileInfo{QFile::symLinkTarget("/proc/"_L1 + pid + "/exe"_L1)}.fileName().startsWith("wine"_L1,
+                                                                                                 Qt::CaseInsensitive))
             return true;
-        if (readProc(pid, "comm"_L1).startsWith("wine"))
+        if (readProc(pid, "comm"_L1).toLower().startsWith("wine"))
             return true;
-        const auto commandLine = readProc(pid, "cmdline"_L1).toLower();
-        return commandLine.contains("wine") || commandLine.contains(".exe");
+        const auto cmdline = lowerCmdline.isEmpty() ? readProc(pid, "cmdline"_L1).toLower() : lowerCmdline;
+        const auto argv0 = argvAt(cmdline, 0);
+        if (argv0.isEmpty())
+            return false;
+        if (pathBaseName(argv0).startsWith("wine") || !windowsExecutableName(argv0).isEmpty())
+            return true;
+        // Under an ARM64 emulator such as FEX or Box64, argv[0] is the emulator and argv[1] is wine.
+        return pathBaseName(argvAt(cmdline, 1)).startsWith("wine");
     }
 
     // The value of one variable in a /proc environ block, without taking the whole block apart
@@ -319,16 +381,18 @@ namespace
                 continue;
 
             const auto prefix = QDir::cleanPath(set);
+            const auto canonical = QFileInfo{prefix}.canonicalFilePath();
             const bool server = readProc(pid, "comm"_L1).trimmed() == "wineserver";
-            const auto known =
-                std::find_if(found.begin(), found.end(), [&prefix](const Running &r) { return r.prefix == prefix; });
+            const auto known = std::find_if(found.begin(), found.end(), [&](const Running &r) {
+                return r.prefix == prefix || (!canonical.isEmpty() && r.canonical == canonical);
+            });
             if (known != found.end() && (known->server || !server))
                 continue;
             if (!server && !looksLikeWine(pid))
                 continue;
 
             if (known == found.end())
-                found.push_back({prefix, QFileInfo{prefix}.canonicalFilePath(), server, parseEnvironment(block)});
+                found.push_back({prefix, canonical, server, parseEnvironment(block)});
             else
             {
                 known->server = true;
@@ -533,6 +597,95 @@ bool WinePrefix::inUse(const Game *game)
     return runningIn(game, true) != nullptr;
 }
 
+bool WinePrefix::hasRunningExecutable(const Game *game, const QStringList &stems)
+{
+    if (!game)
+        return false;
+    if (stems.isEmpty())
+        return inUse(game);
+
+    QList<QByteArray> needles;
+    QList<QByteArray> stemBytes;
+    for (const auto &stem : stems)
+    {
+        const auto lower = stem.toLower().toUtf8();
+        if (lower.isEmpty())
+            continue;
+        stemBytes << lower;
+        needles << (lower + ".exe");
+    }
+    if (needles.isEmpty())
+        return inUse(game);
+
+    const auto spellings = prefixSpellings(game);
+    const auto entries = QDir{"/proc"_L1}.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
+    for (const auto &pid : entries)
+    {
+        bool numeric = false;
+        pid.toLongLong(&numeric);
+        if (!numeric)
+            continue;
+
+        if (!spellings.isEmpty())
+        {
+            const auto set = environmentValue(readProc(pid, "environ"_L1), "WINEPREFIX"_ba);
+            if (set.isEmpty())
+                continue;
+            const auto prefix = QDir::cleanPath(set);
+            if (!spellings.contains(prefix))
+            {
+                const auto canonical = QFileInfo{prefix}.canonicalFilePath();
+                if (canonical.isEmpty() || !spellings.contains(canonical))
+                    continue;
+            }
+        }
+
+        const auto raw = readProc(pid, "cmdline"_L1).toLower();
+        if (raw.isEmpty() || !looksLikeWine(pid, raw))
+            continue;
+
+        const auto argv0 = argvAt(raw, 0);
+        if (const auto exe = windowsExecutableName(argv0); !exe.isEmpty())
+        {
+            if (needles.contains(exe))
+                return true;
+        }
+        else
+        {
+            // Wine preloader or emulator wrapper before argv[0] is rewritten to the Windows path
+            for (int i = 1;; ++i)
+            {
+                const auto arg = argvAt(raw, i);
+                if (arg.isEmpty())
+                    break;
+                if (arg.startsWith('-'))
+                    continue;
+                if (const auto exe = windowsExecutableName(arg); !exe.isEmpty())
+                {
+                    if (needles.contains(exe))
+                        return true;
+                    break;
+                }
+            }
+        }
+
+        // Linux truncates /proc/<pid>/comm to 15 bytes (TASK_COMM_LEN - 1).
+        const auto shortName = readProc(pid, "comm"_L1).trimmed().toLower();
+        if (!shortName.isEmpty())
+        {
+            if (shortName.size() == 15)
+            {
+                for (const auto &needle : std::as_const(needles))
+                    if (needle.startsWith(shortName))
+                        return true;
+            }
+            else if (needles.contains(shortName) || stemBytes.contains(shortName))
+                return true;
+        }
+    }
+    return false;
+}
+
 QStringList WinePrefix::prefixesInUse()
 {
     QStringList prefixes;
@@ -544,7 +697,8 @@ QStringList WinePrefix::prefixesInUse()
 
 QHash<QString, QString> WinePrefix::runningEnvironment(const Game *game)
 {
-    const auto running = game ? runningIn(game, false) : nullptr;
+    // Always scan fresh before launching another Wine process into this prefix, so a just-started wineserver is seen.
+    const auto running = game ? runningIn(game, true) : nullptr;
     return running ? running->environment : QHash<QString, QString>{};
 }
 

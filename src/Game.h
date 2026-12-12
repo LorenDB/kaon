@@ -190,10 +190,14 @@ public:
     static QString resolveWindowsPath(const QString &root, const QString &relative);
 
     // Folder Windows loads a dxgi.dll from for this launch option. Unreal games start through a small launcher in their
-    // top folder; the game itself is the executable under <Project>/Binaries/Win64 (or Win32).
+    // top folder; the game itself is the executable under <Project>/Binaries/Win64 (or Win32), or Engine/Binaries/Win64
+    // for modular and Blueprint-only builds.
     QString windowsBinaryDir(const LaunchOption &exe) const;
-    // Every project Binaries/Win64 (then Win32) under this install. Empty for a non-Unreal game.
+    // Every project Binaries/Win64 (then Win32) under this install, falling back to Engine/Binaries when it holds the
+    // Shipping binary. Empty for a non-Unreal game.
     QStringList unrealBinaryDirs() const;
+    // Crash reporters, CEF helpers, prerequisites, and engine tools that sit alongside real Unreal game binaries.
+    static bool isUnrealHelperExecutable(const QString &fileName);
 
     // This is used to detect if a game has fully loaded or if there were errors parsing it.
     bool isValid() const { return m_valid; }

@@ -64,12 +64,6 @@ namespace
         return QDir::cleanPath(usersQ.filePath("steamuser/AppData/Roaming"_L1));
     }
 
-    bool isHelperExecutable(const QString &fileName)
-    {
-        const auto lower = fileName.toLower();
-        return lower.contains("crashreport"_L1) || lower.contains("crashsender"_L1) || lower.contains("prereq"_L1);
-    }
-
     // UEVR names its folder from the process it injects. A Steam launch option is often the
     // small launcher (Game.exe), while the process is Game-Win64-Shipping.exe in Binaries/Win64.
     void addUnrealGameBinaries(const Game *game, const Game::LaunchOption &launcher, QSet<QString> *stems)
@@ -91,7 +85,7 @@ namespace
                 continue;
             for (const auto &name : QDir{dir}.entryList({"*.exe"_L1}, QDir::Files))
             {
-                if (!isHelperExecutable(name) && !gameExes.contains(name))
+                if (!Game::isUnrealHelperExecutable(name) && !gameExes.contains(name))
                     gameExes << name;
             }
         }
