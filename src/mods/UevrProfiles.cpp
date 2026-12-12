@@ -1,5 +1,8 @@
 #include "UevrProfiles.h"
 
+#include <algorithm>
+#include <memory>
+
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -30,6 +33,28 @@ namespace
     bool isDll(const QString &entry)
     {
         return normalized(entry).endsWith(".dll"_L1, Qt::CaseInsensitive);
+    }
+
+    bool isSafeRelativeEntry(const QString &raw)
+    {
+        const auto entry = normalized(raw);
+        if (entry.isEmpty() || entry.startsWith('/'_L1))
+            return false;
+        if (entry.size() >= 2 && entry.at(1) == ':'_L1)
+            return false;
+        return !entry.split('/'_L1, Qt::SkipEmptyParts).contains(".."_L1);
+    }
+
+    bool allEntriesSafe(const QStringList &entries)
+    {
+        return std::all_of(entries.cbegin(), entries.cend(), isSafeRelativeEntry);
+    }
+
+    bool isInsideDir(const QString &dir, const QString &candidate)
+    {
+        const auto base = QDir::cleanPath(QDir{dir}.absolutePath());
+        const auto clean = QDir::cleanPath(candidate);
+        return clean.startsWith(base + '/'_L1);
     }
 
     // The folder the profile's files sit under, extracted from the zip's own listing: a single top-level
@@ -70,22 +95,38 @@ namespace
 
     // Moves a tree that was spelled with backslashes (a zip made on Windows, unpacked by a tool that keeps
     // them literally) to forward-slash paths, so uobjecthook\1_props.json lands in uobjecthook/.
-    bool normalizeSeparators(const QString &root, QString *error)
+    bool normalizeSeparators(const QString &root, const QString &baseRoot, QString *error)
     {
         // Depth-first, so a renamed directory is never walked into under its old name
         const auto entries = QDir{root}.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
         for (const auto &name : entries)
         {
             const auto path = root + '/'_L1 + name;
-            if (QFileInfo{path}.isDir() && !normalizeSeparators(path, error))
+            const QFileInfo info{path};
+            if (info.isSymLink())
+            {
+                qCWarning(UevrProfilesLog) << "Refusing symlink in profile archive:" << path;
+                if (error)
+                    *error = "That profile ZIP has an unsafe link in it, so Kaon didn't unpack it."_L1;
+                return false;
+            }
+            if (info.isDir() && !normalizeSeparators(path, baseRoot, error))
                 return false;
             if (!name.contains('\\'_L1))
                 continue;
-            const auto target = QDir::cleanPath(root + '/'_L1 + QString{name}.replace('\\'_L1, '/'_L1));
+            const auto target = QDir::cleanPath(root + '/'_L1 + normalized(name));
+            if (!isSafeRelativeEntry(name) || !isInsideDir(baseRoot, target))
+            {
+                qCWarning(UevrProfilesLog) << "Refusing unsafe path in profile archive:" << name;
+                if (error)
+                    *error = "That profile ZIP has an unsafe path in it, so Kaon didn't unpack it."_L1;
+                return false;
+            }
             if (!QDir{}.mkpath(QFileInfo{target}.absolutePath()) || !QFile::rename(path, target))
             {
                 qCWarning(UevrProfilesLog) << "Could not normalize" << path;
-                *error = "Kaon couldn't unpack that profile."_L1;
+                if (error)
+                    *error = "Kaon couldn't unpack that profile."_L1;
                 return false;
             }
         }
@@ -146,7 +187,14 @@ namespace
         {
             const auto source = from + '/'_L1 + name;
             const auto target = to + '/'_L1 + name;
-            if (QFileInfo{source}.isDir())
+            const QFileInfo sourceInfo{source};
+            if (sourceInfo.isSymLink())
+            {
+                qCWarning(UevrProfilesLog) << "Refusing symlink during profile copy:" << source;
+                *error = "That profile ZIP has an unsafe link in it, so Kaon didn't install it."_L1;
+                return false;
+            }
+            if (sourceInfo.isDir())
             {
                 if (!copyTree(source, target, created, backups, error))
                     return false;
@@ -237,11 +285,43 @@ bool UevrProfiles::zipContainsDll(const QString &localPath)
 {
     if (localPath.isEmpty() || !QFileInfo{localPath}.isFile())
         return false;
-    QStringList entries;
+
+    // Follow the same nested-zip depth as importProfile() so a DLL hidden inside a wrapped zip
+    // cannot bypass the native-code confirmation prompt.
+    std::unique_ptr<QTemporaryDir> scratch;
+    QString archive = QFileInfo{localPath}.absoluteFilePath();
+    QString root;
     QString error;
-    if (!Archive::list(localPath, &entries, &error))
-        return false;
-    return std::any_of(entries.cbegin(), entries.cend(), [](const QString &entry) { return isDll(entry); });
+    for (int level = 0; level < 3; ++level)
+    {
+        QStringList entries;
+        if (!Archive::list(archive, &entries, &error) || !allEntriesSafe(entries))
+            return false;
+        if (std::any_of(entries.cbegin(), entries.cend(), isDll))
+            return true;
+
+        const auto layout = unpackedLayout(entries);
+        if (layout.nestedZip.isEmpty() || !isSafeRelativeEntry(layout.nestedZip))
+            return false;
+
+        if (!scratch)
+        {
+            scratch = std::make_unique<QTemporaryDir>();
+            if (!scratch->isValid())
+                return false;
+            root = scratch->path();
+        }
+        if (!Archive::extract(archive, root, &error) || !normalizeSeparators(root, root, &error))
+            return false;
+
+        const auto nextArchive = QDir::cleanPath(root + '/'_L1 + layout.nestedZip);
+        const QFileInfo nextInfo{nextArchive};
+        if (!isInsideDir(root, nextArchive) || nextInfo.isSymLink() || !nextInfo.isFile())
+            return false;
+        archive = nextArchive;
+        root = QDir::cleanPath(root + "/nested"_L1);
+    }
+    return false;
 }
 
 QString UevrProfiles::importProfile(Game *game, const QUrl &source)
@@ -274,8 +354,14 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
             qCWarning(UevrProfilesLog) << "Could not list" << archive << error;
             return "Kaon couldn't read %1 as a zip file."_L1.arg(picked.fileName());
         }
+        if (!allEntriesSafe(entries))
+        {
+            qCWarning(UevrProfilesLog) << "Refusing profile archive with unsafe entry paths:" << archive;
+            return "That profile ZIP has an unsafe path in it, so Kaon didn't unpack it."_L1;
+        }
+        const auto layout = unpackedLayout(entries);
         if (!std::any_of(entries.cbegin(), entries.cend(), [](const QString &entry) { return isConfigFile(entry); }) &&
-            unpackedLayout(entries).nestedZip.isEmpty())
+            layout.nestedZip.isEmpty())
             return "That ZIP has no config.txt in it, so Kaon can't use it as a UEVR profile."_L1;
 
         if (!Archive::extract(archive, root, &error))
@@ -283,17 +369,26 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
             qCWarning(UevrProfilesLog) << "Could not unpack" << archive << error;
             return "Kaon couldn't unpack that profile."_L1;
         }
-        if (!normalizeSeparators(root, &error))
+        if (!normalizeSeparators(root, root, &error))
             return error;
 
-        const auto layout = unpackedLayout(entries);
         if (layout.nestedZip.isEmpty())
         {
-            root = QDir::cleanPath(root + '/'_L1 + layout.stripPrefix);
+            if (!layout.stripPrefix.isEmpty())
+            {
+                const auto stripped = QDir::cleanPath(root + '/'_L1 + layout.stripPrefix);
+                if (!isSafeRelativeEntry(layout.stripPrefix) || !isInsideDir(root, stripped) ||
+                    QFileInfo{stripped}.isSymLink() || !QFileInfo{stripped}.isDir())
+                    return "That profile ZIP has an unsafe path in it, so Kaon didn't unpack it."_L1;
+                root = stripped;
+            }
             settled = true;
             break;
         }
-        archive = QDir::cleanPath(root + '/'_L1 + layout.nestedZip);
+        const auto nextArchive = QDir::cleanPath(root + '/'_L1 + layout.nestedZip);
+        if (!isSafeRelativeEntry(layout.nestedZip) || !isInsideDir(root, nextArchive) || QFileInfo{nextArchive}.isSymLink())
+            return "That profile ZIP has an unsafe path in it, so Kaon didn't unpack it."_L1;
+        archive = nextArchive;
         root = QDir::cleanPath(root + "/nested"_L1);
         if (!QFileInfo{archive}.isFile())
             return "That ZIP has no config.txt in it, so Kaon can't use it as a UEVR profile."_L1;
