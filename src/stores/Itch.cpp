@@ -1,12 +1,15 @@
 #include "Itch.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLoggingCategory>
+#include <QPointer>
 #include <QProcess>
+#include <QSaveFile>
 #include <QSqlDatabase>
 #include <QSqlError>
 #include <QSqlQuery>
@@ -39,6 +42,7 @@ namespace
                 QSqlDatabase::removeDatabase(m_name);
             m_db = QSqlDatabase::addDatabase("QSQLITE"_L1, m_name);
             m_db.setDatabaseName(path);
+            m_db.setConnectOptions("QSQLITE_OPEN_READONLY"_L1);
             if (!m_db.open())
                 qCWarning(ItchLog) << "Could not open" << path << m_db.lastError().text();
             ITCH_DB = &m_db;
@@ -88,8 +92,8 @@ public:
         QStringList args;
         args << "-c"_L1 << zipPath;
         unzipJsonProc.start("gunzip"_L1, args);
-        unzipJsonProc.waitForFinished();
-        if (unzipJsonProc.exitCode() != 0)
+        if (!unzipJsonProc.waitForFinished(10000) || unzipJsonProc.exitStatus() != QProcess::NormalExit ||
+            unzipJsonProc.exitCode() != 0)
         {
             qCWarning(ItchLog) << "Unzip Itch info failed:" << unzipJsonProc.errorString();
             qCWarning(ItchLog) << unzipJsonProc.readAllStandardError();
@@ -181,14 +185,14 @@ public:
         if (m_executables.isEmpty())
         {
             auto entries = QDir{installPath}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
-            entries.removeIf([](const QFileInfo &fi) { return fi.baseName() == ".itch"_L1; });
-            if (entries.size() == 1)
+            entries.removeIf([](const QFileInfo &fi) { return fi.fileName() == ".itch"_L1; });
+            if (entries.size() == 1 && entries.first().isDir())
                 entries =
                     QDir{entries.first().absoluteFilePath()}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot);
 
             for (const auto &entry : std::as_const(entries))
             {
-                if (entry.suffix() == "exe"_L1)
+                if (entry.suffix().compare("exe"_L1, Qt::CaseInsensitive) == 0)
                 {
                     LaunchOption lo;
                     lo.executable = entry.absoluteFilePath();
@@ -228,8 +232,7 @@ Itch *Itch::instance()
     return i;
 }
 
-Itch::Itch(QObject *parent)
-    : Store{parent, Start::AfterLaunchers}
+void Itch::discover(bool report)
 {
     static const QStringList itchPaths = {
         QDir::homePath() + "/.config/itch"_L1,
@@ -238,23 +241,35 @@ Itch::Itch(QObject *parent)
         // QDir::homePath() + "/.var/app/io.itch.itch/config/itch"_L1,
     };
 
+    QString found;
     for (const auto &path : itchPaths)
     {
         if (QFileInfo fi{path}; fi.exists() && fi.isDir())
         {
-            m_itchRoot = path;
+            found = path;
             break;
         }
     }
 
+    const bool changed = found != m_itchRoot;
+    m_itchRoot = found;
+    if (!report && !changed)
+        return;
     if (m_itchRoot.isEmpty())
         qCInfo(ItchLog) << "Itch not found";
     else
         qCInfo(ItchLog) << "Found Itch:" << m_itchRoot;
 }
 
+Itch::Itch(QObject *parent)
+    : Store{parent, Start::AfterLaunchers}
+{
+    discover(true);
+}
+
 void Itch::prepareScan()
 {
+    discover(false);
     m_defaultWine = Wine::instance()->whichWine();
     m_defaultPrefix = Wine::instance()->defaultWinePrefix();
 }
@@ -288,6 +303,8 @@ bool Itch::readLibrary(QList<Game *> &games)
             apps.next();
             if (apps.fileName() == "downloads"_L1 || apps.fileName() == "."_L1 || apps.fileName() == ".."_L1)
                 continue;
+            if (!apps.fileInfo().isDir() || !QFileInfo{apps.filePath() + "/.itch/receipt.json.gz"_L1}.isFile())
+                continue;
 
             if (auto g = new ItchGame{apps.filePath(), m_defaultWine, m_defaultPrefix, nullptr}; g->isValid())
                 games.push_back(g);
@@ -306,44 +323,61 @@ class ItchImageFetcher : public QQuickImageResponse
 public:
     ItchImageFetcher(const QString &url, const QSize &)
     {
-        static QDir cache{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
-        if (!cache.exists("itch_cache"_L1))
-            cache.mkdir("itch_cache"_L1);
-        auto file = new QFile{cache.path() + "/itch_cache/"_L1 + url.split('/').last()};
-        connect(this, &ItchImageFetcher::finished, file, &QFile::deleteLater);
-        if (file->exists() && file->fileTime(QFileDevice::FileModificationTime).daysTo(QDateTime::currentDateTime()) < 30)
+        if (url.isEmpty())
         {
-            if (file->open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file->readAll());
-            else
-                m_error = "Could not open cached file";
+            m_error = "Empty image URL"_L1;
             emit finished();
+            return;
         }
-        else
+
+        QDir cache{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
+        cache.mkpath("itch_cache"_L1);
+        cache.cd("itch_cache"_L1);
+
+        const auto hash = QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto cachePath = cache.filePath(hash);
+        const QFileInfo cachedInfo{cachePath};
+        if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            DownloadManager::instance()->download(
-                QNetworkRequest{url},
-                "Itch image",
-                false,
-                [this, file](const QByteArray &data) {
-                    m_image = QImage::fromData(data);
-                    if (file->open(QIODevice::WriteOnly))
-                    {
-                        file->write(data);
-                        file->close();
-                    }
-                    else
-                        qCDebug(ItchLog) << "Could not cache image:" << file->fileName();
-                },
-                [this, file](const QNetworkReply::NetworkError, const QString &) {
-                    // fall back to cache if possible
-                    if (file->exists() && file->open(QIODevice::ReadOnly))
-                        m_image = QImage::fromData(file->readAll());
-                    else
-                        m_error = "Could not download or find in cache";
-                },
-                [this] { emit finished(); });
+            QFile file{cachePath};
+            if (file.open(QIODevice::ReadOnly))
+                m_image = QImage::fromData(file.readAll());
+            else
+                m_error = "Could not open cached file"_L1;
+            emit finished();
+            return;
         }
+
+        QPointer<ItchImageFetcher> self{this};
+        DownloadManager::instance()->download(
+            QNetworkRequest{url},
+            "Itch image"_L1,
+            false,
+            [self, cachePath](const QByteArray &data) {
+                QSaveFile out{cachePath};
+                if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size())
+                {
+                    if (!out.commit())
+                        qCDebug(ItchLog) << "Could not commit cached image:" << cachePath;
+                }
+                else
+                    qCDebug(ItchLog) << "Could not cache image:" << cachePath;
+                if (self)
+                    self->m_image = QImage::fromData(data);
+            },
+            [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
+                if (!self)
+                    return;
+                QFile file{cachePath};
+                if (file.exists() && file.open(QIODevice::ReadOnly))
+                    self->m_image = QImage::fromData(file.readAll());
+                else
+                    self->m_error = "Could not download or find in cache"_L1;
+            },
+            [self] {
+                if (self)
+                    emit self->finished();
+            });
     }
 
     QQuickTextureFactory *textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(m_image); }

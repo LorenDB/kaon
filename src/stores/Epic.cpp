@@ -1,5 +1,6 @@
 #include "Epic.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -7,6 +8,8 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QPointer>
+#include <QSaveFile>
 #include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -195,13 +198,20 @@ public:
         auto launchExe = install["launchExecutable"_L1].toString();
         if (launchExe.isEmpty())
         {
-            // Some manifests leave the executable blank; fall back to the first .exe at the top level.
+            // Some manifests leave the executable blank; fall back to the first non-helper .exe at the top level.
             const auto exes = QDir{m_installDir}.entryList({"*.exe"_L1}, QDir::Files, QDir::Name);
-            if (!exes.isEmpty())
+            for (const auto &candidate : exes)
             {
-                launchExe = exes.constFirst();
-                qCDebug(EpicLog) << "No launch executable for" << m_name << "- using" << launchExe;
+                if (!isUnrealHelperExecutable(candidate))
+                {
+                    launchExe = candidate;
+                    break;
+                }
             }
+            if (launchExe.isEmpty() && !exes.isEmpty())
+                launchExe = exes.constFirst();
+            if (!launchExe.isEmpty())
+                qCDebug(EpicLog) << "No launch executable for" << m_name << "- using" << launchExe;
         }
         if (const auto launchCmd = install["launchCommand"_L1].toString(); !launchCmd.isEmpty())
             qCDebug(EpicLog) << "Ignoring launch command for" << m_name << ":" << launchCmd;
@@ -302,7 +312,10 @@ bool Epic::readLibrary(QList<Game *> &games)
 
     const auto dataDir = m_epicRoot;
     if (dataDir.isEmpty())
+    {
+        m_scannedInstalls.clear();
         return true;
+    }
 
     const auto catalog = readCatalog(dataDir);
     const auto protonWine = findProtonWine(dataDir);
@@ -380,45 +393,61 @@ class EpicImageFetcher : public QQuickImageResponse
 public:
     EpicImageFetcher(const QString &url, const QSize &)
     {
+        if (url.isEmpty())
+        {
+            m_error = "Empty image URL"_L1;
+            emit finished();
+            return;
+        }
+
         QDir cache{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
-        cache.mkdir("epic_cache"_L1);
+        cache.mkpath("epic_cache"_L1);
         cache.cd("epic_cache"_L1);
 
-        auto file = new QFile{"%1/%2"_L1.arg(cache.path(), url.split('/').last())};
-        connect(this, &EpicImageFetcher::finished, file, &QFile::deleteLater);
-        if (file->exists() && file->fileTime(QFileDevice::FileModificationTime).daysTo(QDateTime::currentDateTime()) < 30)
+        const auto hash = QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex());
+        const auto cachePath = cache.filePath(hash);
+        const QFileInfo cachedInfo{cachePath};
+        if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            if (file->open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file->readAll());
+            QFile file{cachePath};
+            if (file.open(QIODevice::ReadOnly))
+                m_image = QImage::fromData(file.readAll());
             else
-                m_error = "Could not open cached file";
+                m_error = "Could not open cached file"_L1;
             emit finished();
+            return;
         }
-        else
-        {
-            DownloadManager::instance()->download(
-                QNetworkRequest{url},
-                "Epic image",
-                false,
-                [this, file](const QByteArray &data) {
-                    m_image = QImage::fromData(data);
-                    if (file->open(QIODevice::WriteOnly))
-                    {
-                        file->write(data);
-                        file->close();
-                    }
-                    else
-                        qCDebug(EpicLog) << "Could not cache image:" << file->fileName();
-                },
-                [this, file](const QNetworkReply::NetworkError, const QString &) {
-                    // fall back to cache if possible
-                    if (file->exists() && file->open(QIODevice::ReadOnly))
-                        m_image = QImage::fromData(file->readAll());
-                    else
-                        m_error = "Could not download or find in cache";
-                },
-                [this] { emit finished(); });
-        }
+
+        QPointer<EpicImageFetcher> self{this};
+        DownloadManager::instance()->download(
+            QNetworkRequest{url},
+            "Epic image"_L1,
+            false,
+            [self, cachePath](const QByteArray &data) {
+                QSaveFile out{cachePath};
+                if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size())
+                {
+                    if (!out.commit())
+                        qCDebug(EpicLog) << "Could not commit cached image:" << cachePath;
+                }
+                else
+                    qCDebug(EpicLog) << "Could not cache image:" << cachePath;
+                if (self)
+                    self->m_image = QImage::fromData(data);
+            },
+            [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
+                if (!self)
+                    return;
+                QFile file{cachePath};
+                if (file.exists() && file.open(QIODevice::ReadOnly))
+                    self->m_image = QImage::fromData(file.readAll());
+                else
+                    self->m_error = "Could not download or find in cache"_L1;
+            },
+            [self] {
+                if (self)
+                    emit self->finished();
+            });
     }
 
     QQuickTextureFactory *textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(m_image); }

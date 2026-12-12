@@ -1,5 +1,6 @@
 #include "Heroic.h"
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -8,6 +9,8 @@
 #include <QJsonObject>
 #include <QLoggingCategory>
 #include <QMutexLocker>
+#include <QPointer>
+#include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -82,10 +85,13 @@ public:
 
                 for (const auto &image : metadata["metadata"_L1]["keyImages"_L1].toArray())
                 {
+                    const auto url = image["url"_L1].toString();
+                    if (url.isEmpty())
+                        continue;
                     if (image["type"_L1] == "DieselGameBox"_L1)
-                        m_heroImage = "image://heroic-image/"_L1 + image["url"_L1].toString();
+                        m_heroImage = "image://heroic-image/"_L1 + url;
                     else if (image["type"_L1] == "DieselGameBoxTall"_L1)
-                        m_cardImage = "image://heroic-image/"_L1 + image["url"_L1].toString();
+                        m_cardImage = "image://heroic-image/"_L1 + url;
                 }
             }
         }
@@ -111,30 +117,45 @@ public:
                     return false;
 
                 const auto info = QJsonDocument::fromJson(gogGameInfo.readAll()).object();
-                bool added = false;
+                QList<LaunchOption> primaryTasks;
+                QList<LaunchOption> otherTasks;
                 for (const auto &entry : info["playTasks"_L1].toArray())
                 {
+                    const auto type = entry["type"_L1].toString();
+                    if (!type.isEmpty() && type.compare("FileTask"_L1, Qt::CaseInsensitive) != 0)
+                        continue;
+                    if (entry["category"_L1].toString().compare("document"_L1, Qt::CaseInsensitive) == 0)
+                        continue;
                     const auto path = entry["path"_L1].toString();
                     if (path.isEmpty())
                         continue;
 
                     auto exePath = resolveExe(path);
-                    if (!QFileInfo::exists(exePath))
+                    if (!QFileInfo{exePath}.isFile())
                     {
                         if (const auto workingDir = entry["workingDir"_L1].toString(); !workingDir.isEmpty())
                         {
                             const auto inWorkingDir = resolveWindowsPath(resolveWindowsPath(m_installDir, workingDir), path);
-                            if (QFileInfo::exists(inWorkingDir))
+                            if (QFileInfo{inWorkingDir}.isFile())
                                 exePath = inWorkingDir;
                         }
                     }
+                    if (!QFileInfo{exePath}.isFile())
+                        continue;
 
                     LaunchOption lo;
                     lo.executable = exePath;
                     lo.platform = platform;
-                    m_executables[m_executables.size()] = lo;
-                    added = true;
+                    if (entry["isPrimary"_L1].toBool())
+                        primaryTasks << lo;
+                    else
+                        otherTasks << lo;
                 }
+                const bool added = !primaryTasks.isEmpty() || !otherTasks.isEmpty();
+                for (const auto &lo : primaryTasks)
+                    m_executables[m_executables.size()] = lo;
+                for (const auto &lo : otherTasks)
+                    m_executables[m_executables.size()] = lo;
 
                 if (added || m_name.isEmpty())
                 {
@@ -192,19 +213,16 @@ public:
                 storeCacheFile.open(QIODevice::ReadOnly))
             {
                 auto storeCache = QJsonDocument::fromJson(storeCacheFile.readAll())["gog_%1"_L1.arg(m_id)];
+                const auto formatGogUrl = [](QString raw) -> QString {
+                    if (raw.isEmpty())
+                        return {};
+                    return "image://heroic-image/"_L1 +
+                           raw.replace("{formatter}"_L1, ""_L1).replace("{ext}"_L1, "jpg"_L1);
+                };
 
-                m_cardImage = "image://heroic-image/"_L1 + storeCache["game"_L1]["vertical_cover"_L1]["url_format"_L1]
-                                                               .toString()
-                                                               .replace("{formatter}"_L1, ""_L1)
-                                                               .replace("{ext}"_L1, "jpg"_L1);
-                m_heroImage = "image://heroic-image/"_L1 + storeCache["game"_L1]["logo"_L1]["url_format"_L1]
-                                                               .toString()
-                                                               .replace("{formatter}"_L1, ""_L1)
-                                                               .replace("{ext}"_L1, "jpg"_L1);
-                m_icon = "image://heroic-image/"_L1 + storeCache["game"_L1]["square_icon"_L1]["url_format"_L1]
-                                                          .toString()
-                                                          .replace("{formatter}"_L1, ""_L1)
-                                                          .replace("{ext}"_L1, "jpg"_L1);
+                m_cardImage = formatGogUrl(storeCache["game"_L1]["vertical_cover"_L1]["url_format"_L1].toString());
+                m_heroImage = formatGogUrl(storeCache["game"_L1]["logo"_L1]["url_format"_L1].toString());
+                m_icon = formatGogUrl(storeCache["game"_L1]["square_icon"_L1]["url_format"_L1].toString());
                 if (m_name.isEmpty())
                     m_name = storeCache["game"_L1]["title"_L1].toString();
             }
@@ -234,10 +252,14 @@ public:
 
                 m_name = product["title"_L1].toString();
 
-                m_cardImage = "image://heroic-image/"_L1 + product["productDetail"_L1]["iconUrl"_L1].toString();
-                m_heroImage =
-                    "image://heroic-image/"_L1 + product["productDetail"_L1]["details"_L1]["backgroundUrl2"_L1].toString();
+                if (const auto iconUrl = product["productDetail"_L1]["iconUrl"_L1].toString(); !iconUrl.isEmpty())
+                    m_cardImage = "image://heroic-image/"_L1 + iconUrl;
+                if (const auto bgUrl = product["productDetail"_L1]["details"_L1]["backgroundUrl2"_L1].toString();
+                    !bgUrl.isEmpty())
+                    m_heroImage = "image://heroic-image/"_L1 + bgUrl;
             }
+            if (m_name.isEmpty() && !m_installDir.isEmpty())
+                m_name = QFileInfo{m_installDir}.fileName();
 
             if (QFile fuelJson{m_installDir + "/fuel.json"_L1}; fuelJson.open(QIODevice::ReadOnly))
             {
@@ -320,19 +342,23 @@ public:
         if (QFile globalConfig{heroicRoot + "/config.json"_L1}; globalConfig.open(QIODevice::ReadOnly))
             defaultSettings = QJsonDocument::fromJson(globalConfig.readAll())["defaultSettings"_L1].toObject();
 
-        if (m_executables.isEmpty())
+        if (const auto targetExe = installationInfo["targetExe"_L1].toString(); !targetExe.isEmpty())
         {
-            if (const auto targetExe = installationInfo["targetExe"_L1].toString(); !targetExe.isEmpty())
+            LaunchOption lo;
+            lo.executable = resolveExe(targetExe);
+            lo.platform = defaultPlatform;
+            if (QFileInfo{lo.executable}.isFile())
             {
-                LaunchOption lo;
-                lo.executable = resolveExe(targetExe);
-                lo.platform = defaultPlatform;
-                if (QFileInfo{lo.executable}.isFile())
+                QMap<int, LaunchOption> reordered;
+                reordered[0] = lo;
+                for (const auto &existing : std::as_const(m_executables))
                 {
-                    m_executables[m_executables.size()] = lo;
-                    if (m_installDir.isEmpty())
-                        m_installDir = QFileInfo{lo.executable}.absolutePath();
+                    if (existing.executable != lo.executable)
+                        reordered[reordered.size()] = existing;
                 }
+                m_executables = reordered;
+                if (m_installDir.isEmpty())
+                    m_installDir = QFileInfo{lo.executable}.absolutePath();
             }
         }
 
@@ -591,17 +617,16 @@ bool Heroic::readLibrary(QList<Game *> &games)
                 add(new HeroicGame{HeroicGame::SubStore::GOG, game.toObject(), root, install.flatpakAppId, nullptr});
         }
 
+        amazonLibraryCache = {};
         if (QFile amazonLibrary{root + "/nile_config/nile/library.json"_L1}; amazonLibrary.open(QIODevice::ReadOnly))
-        {
             amazonLibraryCache = QJsonDocument::fromJson(amazonLibrary.readAll()).array();
-            if (QFile amazonInstalled{root + "/nile_config/nile/installed.json"_L1};
-                amazonInstalled.open(QIODevice::ReadOnly))
-            {
-                qCDebug(HeroicLog) << "Found Amazon:" << amazonInstalled.fileName();
-                const auto amazonJson = QJsonDocument::fromJson(amazonInstalled.readAll()).array();
-                for (const auto &game : amazonJson)
-                    add(new HeroicGame{HeroicGame::SubStore::Amazon, game.toObject(), root, install.flatpakAppId, nullptr});
-            }
+        if (QFile amazonInstalled{root + "/nile_config/nile/installed.json"_L1};
+            amazonInstalled.open(QIODevice::ReadOnly))
+        {
+            qCDebug(HeroicLog) << "Found Amazon:" << amazonInstalled.fileName();
+            const auto amazonJson = QJsonDocument::fromJson(amazonInstalled.readAll()).array();
+            for (const auto &game : amazonJson)
+                add(new HeroicGame{HeroicGame::SubStore::Amazon, game.toObject(), root, install.flatpakAppId, nullptr});
         }
 
         if (QFile sideloadLibrary{root + "/sideload_apps/library.json"_L1}; sideloadLibrary.open(QIODevice::ReadOnly))
@@ -643,7 +668,14 @@ class HeroicImageFetcher : public QQuickImageResponse
 public:
     HeroicImageFetcher(const QString &url, const QSize &)
     {
-        const auto hash = QCryptographicHash::hash(url.toLatin1(), QCryptographicHash::Sha256).toHex();
+        if (url.isEmpty())
+        {
+            m_error = "Empty image URL"_L1;
+            emit finished();
+            return;
+        }
+
+        const auto hash = QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex());
         for (const auto &root : Heroic::instance()->roots())
         {
             QFile heroicCache{root + "/images-cache/"_L1 + hash};
@@ -655,57 +687,52 @@ public:
         }
 
         QDir cache{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
-        cache.mkdir("heroic_cache"_L1);
+        cache.mkpath("heroic_cache"_L1);
         cache.cd("heroic_cache"_L1);
-        cache.mkdir("epic"_L1);
-        cache.mkdir("gog"_L1);
-        cache.mkdir("amazon"_L1);
 
-        QString storePart;
-        if (url.contains("epicgames.com"_L1))
-            storePart = "epic"_L1;
-        else if (url.contains("gog.com"_L1))
-            storePart = "gog"_L1;
-        else if (url.contains("amazon.com"_L1))
-            storePart = "amazon"_L1;
-        else
-            storePart = '.';
-
-        auto file = new QFile{"%1/%2/%3"_L1.arg(cache.path(), storePart, url.split('/').last())};
-        connect(this, &HeroicImageFetcher::finished, file, &QFile::deleteLater);
-        if (file->exists() && file->fileTime(QFileDevice::FileModificationTime).daysTo(QDateTime::currentDateTime()) < 30)
+        const auto cachePath = cache.filePath(hash);
+        const QFileInfo cachedInfo{cachePath};
+        if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            if (file->open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file->readAll());
+            QFile file{cachePath};
+            if (file.open(QIODevice::ReadOnly))
+                m_image = QImage::fromData(file.readAll());
             else
-                m_error = "Could not open cached file";
+                m_error = "Could not open cached file"_L1;
             emit finished();
+            return;
         }
-        else
-        {
-            DownloadManager::instance()->download(
-                QNetworkRequest{url},
-                "Heroic image",
-                false,
-                [this, file](const QByteArray &data) {
-                    m_image = QImage::fromData(data);
-                    if (file->open(QIODevice::WriteOnly))
-                    {
-                        file->write(data);
-                        file->close();
-                    }
-                    else
-                        qCDebug(HeroicLog) << "Could not cache image:" << file->fileName();
-                },
-                [this, file](const QNetworkReply::NetworkError, const QString &) {
-                    // fall back to cache if possible
-                    if (file->exists() && file->open(QIODevice::ReadOnly))
-                        m_image = QImage::fromData(file->readAll());
-                    else
-                        m_error = "Could not download or find in cache";
-                },
-                [this] { emit finished(); });
-        }
+
+        QPointer<HeroicImageFetcher> self{this};
+        DownloadManager::instance()->download(
+            QNetworkRequest{url},
+            "Heroic image"_L1,
+            false,
+            [self, cachePath](const QByteArray &data) {
+                QSaveFile out{cachePath};
+                if (out.open(QIODevice::WriteOnly) && out.write(data) == data.size())
+                {
+                    if (!out.commit())
+                        qCDebug(HeroicLog) << "Could not commit cached image:" << cachePath;
+                }
+                else
+                    qCDebug(HeroicLog) << "Could not cache image:" << cachePath;
+                if (self)
+                    self->m_image = QImage::fromData(data);
+            },
+            [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
+                if (!self)
+                    return;
+                QFile file{cachePath};
+                if (file.exists() && file.open(QIODevice::ReadOnly))
+                    self->m_image = QImage::fromData(file.readAll());
+                else
+                    self->m_error = "Could not download or find in cache"_L1;
+            },
+            [self] {
+                if (self)
+                    emit self->finished();
+            });
     }
 
     QQuickTextureFactory *textureFactory() const override { return QQuickTextureFactory::textureFactoryForImage(m_image); }

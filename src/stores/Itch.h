@@ -21,6 +21,7 @@ private:
     explicit Itch(QObject *parent = nullptr);
     ~Itch() = default;
 
+    void discover(bool report);
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
 
