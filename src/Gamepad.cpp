@@ -11,6 +11,7 @@
 #include <QSocketNotifier>
 #include <QTimer>
 
+#include <memory>
 #include <utility>
 
 #include <linux/input.h>
@@ -60,6 +61,7 @@ namespace
         QSocketNotifier *notifier = nullptr;
         QByteArray pending;
         bool closing = false;
+        bool draining = false;
         // Cheap pads send arrow keys instead of a hat. Real keyboards are not opened.
         bool arrowsAreDpad = false;
 
@@ -297,11 +299,11 @@ public:
         }
         readBits(fd, EV_ABS, absBits, sizeof(absBits));
 
-        auto *pad = new Pad;
+        auto pad = std::make_shared<Pad>();
         pad->path = path;
         pad->fd = fd;
         char name[256]{};
-        if (ioctl(fd, EVIOCGNAME(sizeof(name)), name) >= 0)
+        if (ioctl(fd, EVIOCGNAME(sizeof(name) - 1), name) >= 0)
             pad->name = QString::fromUtf8(name);
         pad->x = readAxis(fd, ABS_X, absBits);
         pad->y = readAxis(fd, ABS_Y, absBits);
@@ -313,16 +315,20 @@ public:
         pad->arrowsAreDpad = !keyboard && testBit(keyBits, KEY_UP) && testBit(keyBits, KEY_LEFT);
 
         pad->notifier = new QSocketNotifier(fd, QSocketNotifier::Read, q);
+        const std::weak_ptr<Pad> weakPad = pad;
         QObject::connect(pad->notifier,
                          &QSocketNotifier::activated,
                          q,
-                         [this, pad](QSocketDescriptor, QSocketNotifier::Type) { readPad(pad); });
+                         [this, weakPad](QSocketDescriptor, QSocketNotifier::Type) {
+                             if (auto locked = weakPad.lock())
+                                 readPad(locked);
+                         });
         pads.append(pad);
         updateDirection(*pad);
         qCInfo(GamepadLog) << "Gamepad connected:" << (pad->name.isEmpty() ? path : pad->name);
     }
 
-    void readPad(Pad *pad)
+    void readPad(std::shared_ptr<Pad> pad)
     {
         if (!pad || pad->closing || pad->fd < 0)
             return;
@@ -348,13 +354,18 @@ public:
             pad->pending.append(buf, int(count));
         }
 
-        while (pad->pending.size() >= int(sizeof(input_event)))
+        // Prevent re-entrant draining if handleEvent() opens a modal dialog with a nested event loop.
+        if (pad->draining)
+            return;
+        pad->draining = true;
+        while (!pad->closing && pad->pending.size() >= int(sizeof(input_event)))
         {
             input_event event{};
             std::memcpy(&event, pad->pending.constData(), sizeof(event));
             pad->pending.remove(0, int(sizeof(event)));
             handleEvent(*pad, event);
         }
+        pad->draining = false;
     }
 
     void handleEvent(Pad &pad, const input_event &event)
@@ -493,7 +504,7 @@ public:
         double rx = 0;
         double ry = 0;
         double bestStick = 0;
-        for (const auto *pad : std::as_const(pads))
+        for (const auto &pad : std::as_const(pads))
         {
             if (pad->dirX || pad->dirY)
             {
@@ -560,7 +571,7 @@ public:
 
     void drop(const QString &path)
     {
-        Pad *pad = padByPath(path);
+        auto pad = padByPath(path);
         if (!pad || pad->closing)
             return;
         pad->closing = true;
@@ -579,7 +590,6 @@ public:
             pad->fd = -1;
         }
         pads.removeAll(pad);
-        delete pad;
         publishConnection();
         publishMotion();
     }
@@ -595,9 +605,9 @@ public:
         emit q->connectedChanged();
     }
 
-    Pad *padByPath(const QString &path) const
+    std::shared_ptr<Pad> padByPath(const QString &path) const
     {
-        for (auto *pad : pads)
+        for (const auto &pad : pads)
         {
             if (pad->path == path)
                 return pad;
@@ -608,13 +618,13 @@ public:
     QStringList padPaths() const
     {
         QStringList paths;
-        for (const auto *pad : pads)
+        for (const auto &pad : pads)
             paths.append(pad->path);
         return paths;
     }
 
     Gamepad *q;
-    QList<Pad *> pads;
+    QList<std::shared_ptr<Pad>> pads;
     QFileSystemWatcher watcher;
     QTimer rescanTimer;
     QTimer pollTimer;
