@@ -255,7 +255,7 @@ QString VrOverlay::unavailableStatus() const
 {
 #if !defined(KAON_OPENVR) && !defined(KAON_OPENXR)
     return "This build of Kaon does not include the headset view."_L1;
-#endif
+#else
 #if defined(KAON_OPENXR)
     if (!m_openVrInstalled && VrEnvironment::detect().hasOpenXr && !OpenXrSession::loaderPresent())
         return "An OpenXR runtime is installed, but the OpenXR loader library was not found."_L1;
@@ -266,6 +266,7 @@ QString VrOverlay::unavailableStatus() const
     return "SteamVR was not found on this computer."_L1;
 #else
     return "No OpenXR runtime was found on this computer."_L1;
+#endif
 #endif
 }
 
@@ -1331,7 +1332,8 @@ QQuickWindow *VrOverlay::overlayWindow() const
     for (QWindow *window : QGuiApplication::allWindows())
     {
         auto *quick = qobject_cast<QQuickWindow *>(window);
-        if (quick != nullptr && quick->isVisible())
+        if (quick != nullptr && quick->isVisible() && quick->isTopLevel() &&
+            (quick->flags() & Qt::WindowType_Mask) == Qt::Window)
             return quick;
     }
     return nullptr;

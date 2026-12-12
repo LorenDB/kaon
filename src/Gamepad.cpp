@@ -149,11 +149,16 @@ namespace
         }
     }
 
+    int axisMidpoint(const Axis &axis)
+    {
+        return static_cast<int>((static_cast<qint64>(axis.minimum) + static_cast<qint64>(axis.maximum)) / 2);
+    }
+
     int hatDirection(const Axis &axis)
     {
         if (!axis.present)
             return 0;
-        const int mid = (axis.minimum + axis.maximum) / 2;
+        const int mid = axisMidpoint(axis);
         if (axis.value == mid)
             return 0;
         return axis.value > mid ? 1 : -1;
@@ -502,12 +507,12 @@ public:
                 break;
             case ABS_HAT0X:
                 pad.hatX.value = event.value;
-                if (event.value != (pad.hatX.minimum + pad.hatX.maximum) / 2)
+                if (event.value != axisMidpoint(pad.hatX))
                     pad.preferHorizontal = true;
                 break;
             case ABS_HAT0Y:
                 pad.hatY.value = event.value;
-                if (event.value != (pad.hatY.minimum + pad.hatY.maximum) / 2)
+                if (event.value != axisMidpoint(pad.hatY))
                     pad.preferHorizontal = false;
                 break;
             default:

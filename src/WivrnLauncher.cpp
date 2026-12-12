@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 Q_LOGGING_CATEGORY(WivrnLog, "wivrn")
@@ -21,13 +22,41 @@ namespace
         return QCoreApplication::applicationFilePath();
     }
 
+    // Freedesktop Desktop Entry Exec quoting: percent signs double-escape field codes, and reserved
+    // characters require double quotes with \ " ` $ escaped (plus desktop-file string backslash doubling).
     QString desktopExec(const QString &path)
     {
-        if (!path.contains(QLatin1Char(' ')) && !path.contains(QLatin1Char('\t')))
-            return path;
-        QString escaped = path;
-        escaped.replace("\""_L1, "\\\""_L1);
-        return "\""_L1 + escaped + "\""_L1;
+        static const QString reserved = " \t\n\"'\\><~|&;$*?()#`"_L1;
+        bool needsQuote = false;
+        for (const auto c : path)
+        {
+            if (reserved.contains(c))
+            {
+                needsQuote = true;
+                break;
+            }
+        }
+        QString out;
+        out.reserve(path.size() + 4);
+        if (needsQuote)
+            out += u'"';
+        for (const auto c : path)
+        {
+            if (c == u'%')
+                out += "%%"_L1;
+            else if (needsQuote && c == u'\\')
+                out += "\\\\\\\\"_L1;
+            else if (needsQuote && (c == u'"' || c == u'`' || c == u'$'))
+            {
+                out += "\\\\"_L1;
+                out += c;
+            }
+            else
+                out += c;
+        }
+        if (needsQuote)
+            out += u'"';
+        return out;
     }
 
     bool advertisesKaon(const QString &path)
@@ -46,8 +75,12 @@ namespace
         QFile file{path};
         if (!file.open(QIODevice::ReadOnly))
             return false;
-        const auto text = QString::fromUtf8(file.readAll());
-        return text.contains(executable);
+        const auto expected = "Exec="_L1 + desktopExec(executable);
+        const auto lines = QString::fromUtf8(file.readAll()).split('\n'_L1);
+        for (const auto &line : lines)
+            if (line.trimmed() == expected)
+                return true;
+        return false;
     }
 
     void installIcon()
@@ -100,8 +133,8 @@ void ensureWivrnLauncherEntry()
         return;
     }
 
-    QFile file{userFile};
-    if (!file.open(QIODevice::WriteOnly | QIODevice::Truncate))
+    QSaveFile file{userFile};
+    if (!file.open(QIODevice::WriteOnly))
     {
         qCWarning(WivrnLog) << "Could not write the WiVRn launcher entry:" << file.errorString();
         return;
@@ -116,8 +149,12 @@ void ensureWivrnLauncherEntry()
                                      "Type=Application\n"
                                      "Categories=Game;X-WiVRn-VR;\n")
                           .arg(desktopExec(executable));
-    file.write(text.toUtf8());
-    file.close();
+    const auto bytes = text.toUtf8();
+    if (file.write(bytes) != bytes.size() || !file.commit())
+    {
+        qCWarning(WivrnLog) << "Could not commit the WiVRn launcher entry:" << file.errorString();
+        return;
+    }
     installIcon();
     qCInfo(WivrnLog) << "Wrote" << userFile << "so Kaon shows up in the WiVRn launcher";
 }
