@@ -220,10 +220,19 @@ public:
         detectAnticheat();
 
         m_valid = m_executables.size() > 0;
+        // The itch app has no link that starts a game (itch:// only installs or opens pages), so Kaon starts the
+        // executable itself: a Linux build directly, a Windows build through Kaon's default Wine
+        if (const auto exe = defaultExecutable())
+            m_canLaunch = exe->platform == Platform::Linux || !m_wineBinary.isEmpty();
     }
 
     Store store() const override { return Store::Itch; }
-    void launch() const override {}
+
+    void launch() const override
+    {
+        if (const auto exe = defaultExecutable())
+            launchExecutable(*exe);
+    }
 };
 
 Itch *Itch::instance()

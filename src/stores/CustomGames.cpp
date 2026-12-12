@@ -8,15 +8,11 @@
 #include <QJsonObject>
 #include <QLoggingCategory>
 #include <QMutexLocker>
-#include <QProcess>
-#include <QProcessEnvironment>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QUuid>
 
 #include "Aptabase.h"
-#include "GameStatus.h"
-#include "LaunchOptions.h"
 #include "Launcher.h"
 #include "Wine.h"
 
@@ -133,43 +129,8 @@ public:
 
     void launch() const override
     {
-        if (m_executables.isEmpty())
-            return;
-        const auto lo = m_executables.first();
-        qCInfo(CustomGameLog) << "Launching" << lo.executable;
-
-        // Nobody can type launch options for a game that Kaon starts itself, so Kaon passes on what its mods need
-        const auto options = LaunchOptions::parse(GameStatus::instance()->launchOptions(this));
-        if (lo.platform == Platform::Windows)
-        {
-            Wine::instance()->runInWine(
-                m_name, this, lo.executable, options.arguments, [] {}, [] {}, false, {}, options.env);
-        }
-        else if (lo.platform == Platform::Linux)
-        {
-            auto process = new QProcess;
-            const auto workDir = !m_installDir.isEmpty() ? m_installDir : QFileInfo{lo.executable}.absolutePath();
-            process->setWorkingDirectory(workDir);
-            if (!options.env.isEmpty())
-            {
-                auto env = QProcessEnvironment::systemEnvironment();
-                for (auto it = options.env.cbegin(); it != options.env.cend(); ++it)
-                    env.insert(it.key(), it.value());
-                process->setProcessEnvironment(env);
-            }
-            connect(process, &QProcess::finished, process, &QObject::deleteLater);
-            connect(process, &QProcess::finished, this, [process, exe = lo.executable] {
-                if (process->exitCode() != 0)
-                    qCWarning(CustomGameLog) << "Running" << exe << "failed with exit code" << process->exitCode()
-                                             << "and error" << process->error();
-            });
-            connect(process, &QProcess::errorOccurred, process, [process, exe = lo.executable](QProcess::ProcessError err) {
-                qCWarning(CustomGameLog) << "Running" << exe << "encountered error" << err << process->errorString();
-                if (err == QProcess::FailedToStart)
-                    process->deleteLater();
-            });
-            process->start(lo.executable, options.arguments);
-        }
+        if (!m_executables.isEmpty())
+            launchExecutable(m_executables.first());
     }
 
     QString executable() const

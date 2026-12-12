@@ -1,6 +1,7 @@
 #include "Epic.h"
 
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -168,6 +169,9 @@ public:
         const auto itemId = install["itemId"_L1].toString();
         const auto installationId = install["installationId"_L1].toString();
         const auto artifactId = install["artifactId"_L1].toString();
+        // The launcher's deep links name a game by namespace, catalog item and artifact (the "app name")
+        if (const auto ns = install["namespace"_L1].toString(); !ns.isEmpty() && !itemId.isEmpty() && !artifactId.isEmpty())
+            m_launchId = ns + ':'_L1 + itemId + ':'_L1 + artifactId;
         m_id = !itemId.isEmpty() ? itemId : installationId;
         qCDebug(EpicLog) << "Creating game:" << m_id;
 
@@ -235,10 +239,27 @@ public:
         detectAnticheat();
 
         m_valid = !m_executables.isEmpty();
+        m_canLaunch = m_valid && !m_launchId.isEmpty();
     }
 
     Store store() const override { return Store::Epic; }
-    void launch() const override {}
+
+    // The launcher starts the game through its own Proton, the same way its Play button does. silent keeps it from
+    // raising its window.
+    void launch() const override
+    {
+        if (m_launchId.isEmpty())
+            return;
+        QUrl url{"com.epicgames.launcher://apps/"_L1};
+        url.setPath('/'_L1 + QString::fromLatin1(QUrl::toPercentEncoding(m_launchId)), QUrl::StrictMode);
+        url.setQuery("action=launch&silent=true"_L1);
+        qCInfo(EpicLog) << "Launching" << url.toString(QUrl::FullyEncoded);
+        if (!QDesktopServices::openUrl(url))
+            qCWarning(EpicLog) << "Could not hand" << m_id << "to the Epic Games Launcher";
+    }
+
+private:
+    QString m_launchId;
 };
 
 QVariantList Epic::libraries() const

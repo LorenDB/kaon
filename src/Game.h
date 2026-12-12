@@ -223,6 +223,13 @@ protected:
     void detectArchitectures();
     void detectAnticheat();
 
+    // Starts one of the game's executables directly: a Windows build through the game's Wine, a Linux build as a
+    // process. For stores whose launcher Kaon can't ask to start a game. The launch options Kaon's mods need are passed
+    // on, since nobody can type them anywhere else.
+    void launchExecutable(const LaunchOption &lo) const;
+    // The executable launchExecutable() should start: the build runsWindowsBuild() says the launcher would run
+    const LaunchOption *defaultExecutable() const;
+
     QString m_id;
     QString m_name;
     QString m_installDir;

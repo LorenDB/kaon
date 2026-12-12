@@ -5,11 +5,19 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QLoggingCategory>
+#include <QProcess>
+#include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSet>
 #include <QtEndian>
 
 #include "Aptabase.h"
+#include "GameStatus.h"
+#include "LaunchOptions.h"
+#include "Wine.h"
+
+Q_LOGGING_CATEGORY(GameLaunchLog, "game.launch")
 
 namespace
 {
@@ -632,6 +640,55 @@ bool Game::runsWindowsBuild() const
     if (noWindowsSupport())
         return false;
     return !hasLinuxBuild() || !m_windowsBuildReason.isEmpty();
+}
+
+const Game::LaunchOption *Game::defaultExecutable() const
+{
+    const auto wanted = runsWindowsBuild() ? Platform::Windows : Platform::Linux;
+    for (const auto &exe : m_executables)
+        if (exe.platform == wanted && !exe.executable.isEmpty())
+            return &exe;
+    return nullptr;
+}
+
+void Game::launchExecutable(const LaunchOption &lo) const
+{
+    qCInfo(GameLaunchLog) << "Launching" << lo.executable;
+
+    const auto options = LaunchOptions::parse(GameStatus::instance()->launchOptions(this));
+    if (lo.platform == Platform::Windows)
+    {
+        Wine::instance()->runInWine(m_name, this, lo.executable, options.arguments, [] {}, [] {}, false, {}, options.env);
+        return;
+    }
+    if (lo.platform != Platform::Linux)
+    {
+        qCWarning(GameLaunchLog) << "Kaon can't start" << lo.executable << "on Linux";
+        return;
+    }
+
+    auto process = new QProcess;
+    const auto workDir = !m_installDir.isEmpty() ? m_installDir : QFileInfo{lo.executable}.absolutePath();
+    process->setWorkingDirectory(workDir);
+    if (!options.env.isEmpty())
+    {
+        auto env = QProcessEnvironment::systemEnvironment();
+        for (auto it = options.env.cbegin(); it != options.env.cend(); ++it)
+            env.insert(it.key(), it.value());
+        process->setProcessEnvironment(env);
+    }
+    connect(process, &QProcess::finished, process, &QObject::deleteLater);
+    connect(process, &QProcess::finished, this, [process, exe = lo.executable] {
+        if (process->exitCode() != 0)
+            qCWarning(GameLaunchLog) << "Running" << exe << "failed with exit code" << process->exitCode() << "and error"
+                                     << process->error();
+    });
+    connect(process, &QProcess::errorOccurred, process, [process, exe = lo.executable](QProcess::ProcessError err) {
+        qCWarning(GameLaunchLog) << "Running" << exe << "encountered error" << err << process->errorString();
+        if (err == QProcess::FailedToStart)
+            process->deleteLater();
+    });
+    process->start(lo.executable, options.arguments);
 }
 
 bool Game::noWindowsSupport() const

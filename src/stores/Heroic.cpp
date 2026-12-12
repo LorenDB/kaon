@@ -1,6 +1,7 @@
 #include "Heroic.h"
 
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
@@ -10,6 +11,7 @@
 #include <QLoggingCategory>
 #include <QMutexLocker>
 #include <QPointer>
+#include <QProcess>
 #include <QSaveFile>
 #include <QSettings>
 #include <QStandardPaths>
@@ -49,6 +51,22 @@ public:
         : Game{parent}
     {
         m_flatpakAppId = flatpakAppId;
+        // Heroic's names for the tools that run each store's games, as heroic://launch/<runner>/<appName> takes them
+        switch (store)
+        {
+        case SubStore::Epic:
+            m_runner = "legendary"_L1;
+            break;
+        case SubStore::GOG:
+            m_runner = "gog"_L1;
+            break;
+        case SubStore::Amazon:
+            m_runner = "nile"_L1;
+            break;
+        case SubStore::Sideload:
+            m_runner = "sideload"_L1;
+            break;
+        }
         const auto toHost = [flatpakAppId](const QString &path) { return Flatpak::hostPath(flatpakAppId, path); };
         const auto resolveExe = [this, &toHost](const QString &exe) {
             return QFileInfo{exe}.isAbsolute() ? toHost(exe) : resolveWindowsPath(m_installDir, exe);
@@ -454,10 +472,28 @@ public:
         detectAnticheat();
 
         m_valid = m_executables.size() > 0;
+        m_canLaunch = m_valid && !m_id.isEmpty();
     }
 
     Store store() const override { return Store::Heroic; }
-    void launch() const override {}
+
+    // Heroic starts the game itself, with the Wine, prefix and launch options set in Heroic. The path form of the URL
+    // is the one every Heroic 2.x release understands.
+    void launch() const override
+    {
+        const QUrl url{"heroic://launch/%1/%2"_L1.arg(m_runner, QString::fromLatin1(QUrl::toPercentEncoding(m_id)))};
+        qCInfo(HeroicLog) << "Launching" << url.toString();
+        if (m_flatpakAppId.isEmpty())
+        {
+            if (!QDesktopServices::openUrl(url))
+                qCWarning(HeroicLog) << "Could not hand" << url.toString() << "to Heroic";
+        }
+        else if (!QProcess::startDetached("flatpak"_L1, {"run"_L1, m_flatpakAppId, url.toString(QUrl::FullyEncoded)}))
+            qCWarning(HeroicLog) << "Could not launch" << m_id << "through Flatpak Heroic";
+    }
+
+private:
+    QString m_runner;
 };
 
 QVariantList Heroic::libraries() const
