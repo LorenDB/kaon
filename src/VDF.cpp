@@ -429,7 +429,7 @@ bool AppInfoVDF::adoptSingleFileBuffer(const QByteArray &data)
         if (dataSize < 16)
             return false;
         const uint64_t strTablePos = readLe<uint64_t>(bytes + 8);
-        if (strTablePos < 16 || strTablePos + sizeof(uint32_t) > dataSize)
+        if (strTablePos < 16 || strTablePos > dataSize || dataSize - strTablePos < sizeof(uint32_t))
             return false;
 
         const uint32_t numStrings = readLe<uint32_t>(bytes + strTablePos);
@@ -801,8 +801,11 @@ AppInfoVDF *AppInfoVDF::instance()
     if (const auto rootPath = Steam::instance()->storeRoot(); !rootPath.isEmpty())
         if (auto *library = loadForSteamRoot(rootPath))
             return library;
-    if (!g_libraries.isEmpty())
-        return g_libraries.constFirst();
+    {
+        QMutexLocker lock{&appInfoMutex()};
+        if (!g_libraries.isEmpty())
+            return g_libraries.constFirst();
+    }
 
     static auto *empty = new AppInfoVDF{QString{}};
     return empty;
