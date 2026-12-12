@@ -11,6 +11,14 @@
 
 namespace
 {
+    QString decodeConfigUtf8(const QByteArray &bytes)
+    {
+        auto text = QString::fromUtf8(bytes);
+        if (text.startsWith(QChar{0xFEFF}))
+            text.remove(0, 1);
+        return text;
+    }
+
     ConfigText::Spec setting(QString section,
                              QString label,
                              QString detail,
@@ -1022,7 +1030,7 @@ bool ModConfigDocument::resetToDownload()
     }
 
     beginResetModel();
-    m_document = ConfigText::loadText(m_syntax, QString::fromUtf8(m_shippedBytes), m_specs);
+    m_document = ConfigText::loadText(m_syntax, decodeConfigUtf8(m_shippedBytes), m_specs);
     applyShippedValues();
     endResetModel();
     m_error.clear();
@@ -1122,7 +1130,7 @@ bool ModConfigs::open(Mod *mod, Game *game)
                                        schema.note,
                                        schema.syntax,
                                        schema.specs,
-                                       ConfigText::loadText(schema.syntax, QString::fromUtf8(file.readAll()), schema.specs),
+                                       ConfigText::loadText(schema.syntax, decodeConfigUtf8(file.readAll()), schema.specs),
                                        std::move(shipped),
                                        this};
     auto *previous = m_document;

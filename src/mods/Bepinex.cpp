@@ -214,6 +214,13 @@ QString BepinexBuild::installHoldReason(const Game *game) const
     if (!game)
         return {};
     const auto exes = acceptableInstallCandidates(game);
+    if (exes.isEmpty())
+        return {};
+    // Only hold for a Wine prefix when the game runs its Windows build or has no Linux build.
+    const bool hasLinux =
+        std::any_of(exes.cbegin(), exes.cend(), [](const auto &exe) { return exe.platform == Game::Platform::Linux; });
+    if (hasLinux && !game->runsWindowsBuild())
+        return {};
     const bool windows =
         std::any_of(exes.cbegin(), exes.cend(), [](const auto &exe) { return exe.platform == Game::Platform::Windows; });
     return windows ? WinePrefix::editHoldReason(game) : QString{};
@@ -238,15 +245,25 @@ void BepinexBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
     const auto installDir = modInstallDirForGame(game, exe);
     if (exe.platform == Game::Platform::Linux)
     {
-        QFile file{installDir + "/run_bepinex.sh"_L1};
-        file.setPermissions(file.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther);
-        if (file.open(QIODevice::ReadWrite))
+        const auto scriptPath = installDir + "/run_bepinex.sh"_L1;
+        QFile file{scriptPath};
+        const auto perms = file.permissions() | QFile::ExeOwner | QFile::ExeGroup | QFile::ExeOther;
+        file.setPermissions(perms);
+        if (file.open(QIODevice::ReadOnly))
         {
             auto content = file.readAll();
-            file.resize(0);
-            file.write(content.replace("executable_name=\"\""_ba,
-                                       "executable_name=\""_ba + exe.executable.split('/').last().toLatin1() + '"'));
             file.close();
+            QString escapedExe;
+            for (const auto c : QFileInfo{exe.executable}.fileName())
+            {
+                if (c == u'\\' || c == u'"' || c == u'$' || c == u'`')
+                    escapedExe += u'\\';
+                escapedExe += c;
+            }
+            content.replace("executable_name=\"\""_ba, "executable_name=\""_ba + escapedExe.toUtf8() + '"');
+            QSaveFile out{scriptPath};
+            if (out.open(QIODevice::WriteOnly) && out.write(content) == content.size() && out.commit())
+                QFile::setPermissions(scriptPath, perms);
         }
     }
     else if (windows)
@@ -319,27 +336,34 @@ ModRelease::Asset BepinexBuild::chooseAssetToInstall(const Game *game, const Gam
     Q_UNUSED(game)
     auto assets = currentRelease()->assets();
     assets.removeIf([&exe](const ModRelease::Asset &asset) {
-        if (exe.arch == Game::Architecture::x64)
-            return !asset.name.contains("x64"_L1, Qt::CaseInsensitive);
-        else if (exe.arch == Game::Architecture::x86)
-            return !asset.name.contains("x86"_L1, Qt::CaseInsensitive);
-        return true;
-    });
-
-    assets.removeIf([&exe](const ModRelease::Asset &asset) {
         if (exe.platform == Game::Platform::Linux)
             return !asset.name.contains("linux"_L1, Qt::CaseInsensitive) &&
                    !asset.name.contains("unix"_L1, Qt::CaseInsensitive);
-        else if (exe.platform == Game::Platform::Windows)
+        if (exe.platform == Game::Platform::Windows)
             return !asset.name.contains("win"_L1, Qt::CaseInsensitive) &&
                    !asset.name.startsWith("BepInEx_x"_L1, Qt::CaseInsensitive);
         return true;
     });
 
-    if (assets.size() > 0)
-        return assets.constFirst();
-    else
+    const auto archNeedle = exe.arch == Game::Architecture::x64 ? "x64"_L1 :
+                            exe.arch == Game::Architecture::x86 ? "x86"_L1 :
+                                                                  QLatin1StringView{};
+    if (archNeedle.isEmpty())
         return {};
+
+    for (const auto &asset : std::as_const(assets))
+        if (asset.name.contains(archNeedle, Qt::CaseInsensitive))
+            return asset;
+
+    // Legacy BepInEx 5 Linux packages (BepInEx_unix_*.zip) bundle both x64 and x86 without an arch tag.
+    if (exe.platform == Game::Platform::Linux)
+    {
+        for (const auto &asset : std::as_const(assets))
+            if (!asset.name.contains("x64"_L1, Qt::CaseInsensitive) &&
+                !asset.name.contains("x86"_L1, Qt::CaseInsensitive))
+                return asset;
+    }
+    return {};
 }
 
 // ------------------------------------------------------------ Mono (BepInEx 5)

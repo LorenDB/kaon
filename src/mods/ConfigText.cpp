@@ -1,6 +1,7 @@
 #include "ConfigText.h"
 
 #include <algorithm>
+#include <cmath>
 
 #include <QLocale>
 #include <QRegularExpression>
@@ -93,23 +94,29 @@ namespace ConfigText
             }
             if (spec.kind == "keys"_L1)
                 *value = normalizeKeys(trimmed);
+            else if (spec.kind == "text"_L1 && (trimmed == "\"\""_L1 || trimmed == "''"_L1))
+                value->clear();
             else
                 *value = trimmed;
             return true;
         }
 
-        QString formatValue(const Field &field)
+        QString formatValue(Syntax syntax, const Field &field)
         {
             if (field.spec.kind == "keys"_L1)
                 return writeKeys(field.value);
             if (field.spec.kind == "bool"_L1)
                 return field.value == "true"_L1 ? "true"_L1 : "false"_L1;
-            return field.value.trimmed();
+            const auto trimmed = field.value.trimmed();
+            // In YAML, an empty scalar (`key: `) parses back as a map header. Write `""` so it stays a scalar.
+            if (syntax == Syntax::Yaml && field.spec.kind == "text"_L1 && trimmed.isEmpty())
+                return "\"\""_L1;
+            return trimmed;
         }
 
         QString formatLine(Syntax syntax, const Field &field)
         {
-            const auto value = formatValue(field);
+            const auto value = formatValue(syntax, field);
             if (field.line < 0)
             {
                 if (syntax == Syntax::Yaml)
@@ -147,14 +154,37 @@ namespace ConfigText
             bool isMap = false;
         };
 
-        QString takeComment(QString *rest)
+        QString takeComment(QString *rest, bool allowSemicolon = false)
         {
-            const auto hash = rest->indexOf(" #"_L1);
-            if (hash < 0)
+            qsizetype at = rest->indexOf(" #"_L1);
+            if (const auto tabHash = rest->indexOf("\t#"_L1); tabHash >= 0 && (at < 0 || tabHash < at))
+                at = tabHash;
+            if (allowSemicolon)
+            {
+                if (const auto semi = rest->indexOf(" ;"_L1); semi >= 0 && (at < 0 || semi < at))
+                    at = semi;
+                if (const auto tabSemi = rest->indexOf("\t;"_L1); tabSemi >= 0 && (at < 0 || tabSemi < at))
+                    at = tabSemi;
+            }
+            if (at < 0)
                 return {};
-            const auto suffix = rest->mid(hash);
-            *rest = rest->left(hash);
+            const auto suffix = rest->mid(at);
+            *rest = rest->left(at);
             return suffix;
+        }
+
+        bool parseIniSectionHeader(QStringView line, QString *name = nullptr)
+        {
+            auto trimmed = line.trimmed();
+            if (trimmed.startsWith(QChar{0xFEFF}))
+                trimmed = trimmed.mid(1).trimmed();
+            static const QRegularExpression headerRe{R"(^\[([^\]]+)\]\s*(?:[;#].*)?$)"};
+            const auto match = headerRe.matchView(trimmed);
+            if (!match.hasMatch())
+                return false;
+            if (name)
+                *name = match.captured(1).trimmed();
+            return true;
         }
 
         QList<Parsed> parseYaml(const QStringList &lines,
@@ -262,10 +292,10 @@ namespace ConfigText
             static const QRegularExpression keyRe{R"(^(\s*)([A-Za-z0-9_]+)(\s*=\s*)(.*)$)"};
             for (int i = 0; i < lines.size(); ++i)
             {
-                const auto trimmed = lines.at(i).trimmed();
-                if (trimmed.startsWith('['_L1) && trimmed.endsWith(']'_L1) && trimmed.size() >= 2)
+                QString headerName;
+                if (parseIniSectionHeader(lines.at(i), &headerName))
                 {
-                    section = trimmed.mid(1, trimmed.size() - 2).trimmed();
+                    section = headerName;
                     if (sectionLines && !section.isEmpty())
                         sectionLines->insert(section, i);
                     continue;
@@ -274,7 +304,7 @@ namespace ConfigText
                 if (!match.hasMatch())
                     continue;
                 auto rest = match.captured(4);
-                const auto suffix = takeComment(&rest);
+                const auto suffix = takeComment(&rest, true);
                 Parsed row;
                 row.index = i;
                 row.key = match.captured(2);
@@ -309,8 +339,7 @@ namespace ConfigText
         {
             for (int i = sectionLine + 1; i < lines.size(); ++i)
             {
-                const auto trimmed = lines.at(i).trimmed();
-                if (!trimmed.startsWith('['_L1) || !trimmed.endsWith(']'_L1))
+                if (!parseIniSectionHeader(lines.at(i)))
                     continue;
                 auto at = i;
                 while (at > sectionLine + 1 && lines.at(at - 1).trimmed().isEmpty())
@@ -393,9 +422,8 @@ namespace ConfigText
                 used << found->index;
                 QString value;
                 // A commented-out key is not set. The text after it is an example, not the player's value.
-                if (!found->commented && !normalize(spec, found->raw, &value))
-                    continue;
-                if (!found->commented)
+                // An unrecognized bool value falls back to the field's default rather than hiding the field.
+                if (!found->commented && normalize(spec, found->raw, &value))
                 {
                     field.value = value;
                     field.original = value;
@@ -419,6 +447,12 @@ namespace ConfigText
         {
             if (field.value == field.original)
                 continue;
+            if (field.value.contains(u'\n') || field.value.contains(u'\r'))
+            {
+                if (error)
+                    *error = "%1 cannot contain line breaks."_L1.arg(field.spec.label);
+                return false;
+            }
             if (field.spec.kind == "number"_L1 || field.spec.kind == "autoNumber"_L1)
             {
                 const auto trimmed = field.value.trimmed();
@@ -426,7 +460,7 @@ namespace ConfigText
                     continue;
                 bool ok = false;
                 const auto number = QLocale::c().toDouble(trimmed, &ok);
-                if (!ok)
+                if (!ok || !std::isfinite(number))
                 {
                     if (error)
                         *error = "%1 has to be a number."_L1.arg(field.spec.label);
@@ -468,8 +502,7 @@ namespace ConfigText
             auto seenHeader = false;
             for (int i = 0; i < lines.size(); ++i)
             {
-                const auto trimmed = lines.at(i).trimmed();
-                if (!trimmed.startsWith('['_L1) || !trimmed.endsWith(']'_L1))
+                if (!parseIniSectionHeader(lines.at(i)))
                     continue;
                 if (seenHeader)
                 {

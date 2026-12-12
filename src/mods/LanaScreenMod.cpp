@@ -152,6 +152,12 @@ namespace
         const QDir payloadDir{payload};
         QDirIterator it{
             payload, QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories};
+        const auto rollback = [written] {
+            for (const auto &path : std::as_const(*written))
+                QFile::remove(path);
+            written->clear();
+        };
+
         while (it.hasNext())
         {
             const auto src = it.next();
@@ -169,6 +175,7 @@ namespace
 
             if (!QDir{}.mkpath(QFileInfo{target}.absolutePath()))
             {
+                rollback();
                 *error = "Couldn't create a folder for %1."_L1.arg(rel);
                 return false;
             }
@@ -178,6 +185,7 @@ namespace
                 existing.setPermissions(existing.permissions() | QFileDevice::WriteOwner);
                 if (!existing.remove())
                 {
+                    rollback();
                     *error = "Couldn't replace %1. Quit the game and try again."_L1.arg(rel);
                     return false;
                 }
@@ -186,6 +194,7 @@ namespace
             // a copy, and a failed rename leaves the source in place for that copy.
             if (!QFile::rename(src, target) && !QFile::copy(src, target))
             {
+                rollback();
                 *error = "Couldn't copy %1 into the game folder."_L1.arg(rel);
                 return false;
             }
@@ -195,6 +204,7 @@ namespace
         const auto plugin = Game::resolveWindowsPath(root, pluginDll);
         if (!QFileInfo::exists(plugin))
         {
+            rollback();
             *error = "This download has no %1 in it."_L1.arg(pluginDll);
             return false;
         }
@@ -246,7 +256,7 @@ namespace
         auto text = QString::fromUtf8(file.readAll());
         file.close();
         const auto original = text;
-        text.replace(QRegularExpression{R"((?s)(\[Logging\.Console\].*?\r?\nEnabled = )\w+)"_L1}, "\\1false"_L1);
+        text.replace(QRegularExpression{R"((?s)(\[Logging\.Console\][^\[]*?\r?\nEnabled\s*=\s*)\w+)"_L1}, "\\1false"_L1);
         text.replace(QRegularExpression{R"((?m)^PreloadIL2CPPInteropAssemblies = \w+)"_L1},
                      "PreloadIL2CPPInteropAssemblies = false"_L1);
         if (text == original)
@@ -577,17 +587,20 @@ void LanaScreenMod::finishInstall(const QPointer<Game> &guard,
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(settingsId);
+    const auto previous = settings.value("installedFiles"_L1).toStringList();
     if (!WinePrefix::hasNativeDllOverride(target, doorstopDll))
     {
         if (QString overrideError; !WinePrefix::setNativeDllOverride(target, doorstopDll, &overrideError))
         {
+            for (const auto &file : installedFiles)
+                if (!previous.contains(file))
+                    QFile::remove(file);
             fail(overrideError);
             return;
         }
         settings.setValue("addedDllOverride"_L1, true);
     }
 
-    const auto previous = settings.value("installedFiles"_L1).toStringList();
     QSet<QString> all{previous.cbegin(), previous.cend()};
     for (const auto &file : installedFiles)
         all.insert(file);
@@ -630,6 +643,7 @@ void LanaScreenMod::uninstallMod(Game *game)
 
     const auto folder = pluginFolderName();
     const auto plugins = Game::resolveWindowsPath(dir, "BepInEx/plugins"_L1);
+    const auto patchers = Game::resolveWindowsPath(dir, "BepInEx/patchers"_L1);
     bool others = false;
     if (QDir{plugins}.exists())
     {
@@ -639,6 +653,8 @@ void LanaScreenMod::uninstallMod(Game *game)
             return name.compare(folder, Qt::CaseInsensitive) != 0;
         });
     }
+    if (!others && QDir{patchers}.exists())
+        others = !QDir{patchers}.entryList(QDir::AllEntries | QDir::NoDotAndDotDot | QDir::Hidden).isEmpty();
 
     const auto plugin = Game::resolveWindowsPath(dir, pluginDirRelative());
     const auto cfg = Game::resolveWindowsPath(dir, configRelative());
@@ -653,8 +669,9 @@ void LanaScreenMod::uninstallMod(Game *game)
             return;
         }
         settings.remove("installedFiles"_L1);
+        settings.remove("addedDllOverride"_L1);
         Mod::uninstallMod(game);
-        qCInfo(logger()) << "Removed" << displayName() << "and left BepInEx, because other plugins are still in" << plugins;
+        qCInfo(logger()) << "Removed" << displayName() << "and left BepInEx, because other plugins or patchers remain";
         return;
     }
 
