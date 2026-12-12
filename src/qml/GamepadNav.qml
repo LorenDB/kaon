@@ -247,6 +247,10 @@ Item {
         const current = focusedControl();
         if (current && dy === 0 && isText(current) && moveCaret(current, dx))
             return;
+        if (current && dy === 0 && typeof current.adjustStep === "function") {
+            current.adjustStep(dx);
+            return;
+        }
         if (!current) {
             focusDefault();
             return;

@@ -95,12 +95,24 @@ Column {
             Slider {
                 id: slider
 
+                function adjustStep(dx) {
+                    const delta = stepSize > 0 ? stepSize : (to - from) / 20;
+                    const next = Math.min(to, Math.max(from, value + dx * delta));
+                    if (next === value)
+                        return;
+                    value = next;
+                    field.edited(field.formatNumber(value));
+                }
+
                 anchors.verticalCenter: parent.verticalCenter
                 from: field.minimum
                 stepSize: field.step
                 to: field.maximum
                 value: field.numeric
                 width: parent.width - valueLabel.width - 12
+
+                Keys.onLeftPressed: adjustStep(-1)
+                Keys.onRightPressed: adjustStep(1)
 
                 background: Rectangle {
                     color: Theme.glassLine
@@ -118,6 +130,8 @@ Column {
                     }
                 }
                 handle: Rectangle {
+                    border.color: slider.activeFocus ? Theme.ledBlue : "transparent"
+                    border.width: 2
                     color: slider.pressed ? Theme.glassText : Theme.glassMuted
                     height: 18
                     radius: 9
@@ -160,6 +174,8 @@ Column {
         TextBox {
             id: numberBox
 
+            property bool localEdit: false
+
             text: field.isAuto ? "" : field.value
             visible: !field.ranged
             width: parent.width
@@ -167,14 +183,17 @@ Column {
             onTextChanged: {
                 if (!visible || field.isAuto)
                     return;
-                if (text !== field.value)
+                if (text !== field.value) {
+                    localEdit = true;
                     field.edited(text);
+                    localEdit = false;
+                }
             }
 
             Connections {
                 function onValueChanged() {
                     const next = field.isAuto ? "" : field.value;
-                    if (!numberBox.input.activeFocus && numberBox.text !== next)
+                    if (!numberBox.localEdit && numberBox.text !== next)
                         numberBox.text = next;
                 }
 
