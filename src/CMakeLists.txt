@@ -34,7 +34,6 @@ qt_add_qml_module(kaon
         qml/components/AutoNumberField.qml
         qml/components/BackBar.qml
         qml/components/Chip.qml
-        qml/components/ComboField.qml
         qml/components/EyeOrder.qml
         qml/components/GlassDialog.qml
         qml/components/GlassMenu.qml
@@ -215,6 +214,10 @@ target_link_libraries(kaon
 )
 if(KAON_OPENVR)
     target_link_libraries(kaon PRIVATE openvr_api)
+endif()
+
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(kaon PRIVATE -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers)
 endif()
 
 include(GNUInstallDirs)

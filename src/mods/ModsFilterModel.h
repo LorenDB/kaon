@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QPointer>
-#include <QQmlEngine>
 #include <QSortFilterProxyModel>
 
 #include "Game.h"
@@ -10,7 +9,6 @@
 class ModsFilterModel : public QSortFilterProxyModel
 {
     Q_OBJECT
-    QML_ELEMENT
 
     Q_PROPERTY(Game *game READ game WRITE setGame NOTIFY gameChanged FINAL)
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged FINAL)

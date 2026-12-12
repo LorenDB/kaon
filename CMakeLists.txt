@@ -12,7 +12,11 @@ find_package(Qt6 REQUIRED COMPONENTS Concurrent Core Quick QuickControls2 Widget
 qt_standard_project_setup(REQUIRES 6.10)
 
 include(FetchContent)
-FetchContent_Declare(ValveFileVDF URL https://github.com/TinyTinni/ValveFileVDF/archive/refs/tags/v1.1.1.tar.gz)
+FetchContent_Declare(
+    ValveFileVDF
+    URL https://github.com/TinyTinni/ValveFileVDF/archive/refs/tags/v1.1.1.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+)
 FetchContent_MakeAvailable(ValveFileVDF)
 
 # Headset view. Both are on unless a build wants to skip the dependency.
