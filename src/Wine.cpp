@@ -107,15 +107,19 @@ void Wine::startWineProcess(const QString &program,
         const auto code = process->exitCode();
         // Wine keeps only the low 8 bits of a Windows exit code, so e.g. 0x83 here
         // may be a truncated 0x583 rather than a literal 131.
-        if (code == 0)
-            successCallback();
+        if (process->exitStatus() == QProcess::NormalExit && code == 0)
+        {
+            if (successCallback)
+                successCallback();
+        }
         else if (verifySuccess && verifySuccess())
         {
             // Some installers report failure (truncated codes, reboot quirks) after
             // they already laid down their files. Trust the verification over the exit code.
             qCInfo(WineLog) << "Running" << command << "exited with" << code
                             << "but verification passed; treating as success";
-            successCallback();
+            if (successCallback)
+                successCallback();
         }
         else
         {
@@ -134,7 +138,8 @@ void Wine::startWineProcess(const QString &program,
             const auto err = process->readAllStandardError().trimmed();
             if (!err.isEmpty())
                 qCWarning(WineLog) << "Wine stderr:" << err;
-            failureCallback();
+            if (failureCallback)
+                failureCallback();
         }
     });
     connect(process, &QProcess::errorOccurred, this, [=, this](QProcess::ProcessError error) {
@@ -143,7 +148,8 @@ void Wine::startWineProcess(const QString &program,
         *settled = true;
         qCWarning(WineLog) << "Could not start" << program << process->errorString();
         emit processFailed(prettyName);
-        failureCallback();
+        if (failureCallback)
+            failureCallback();
         process->deleteLater();
     });
     connect(process, &QProcess::finished, process, &QObject::deleteLater);
@@ -168,7 +174,8 @@ void Wine::enterGameSandbox(qint64 pid,
     {
         qCWarning(WineLog) << "Could not stage" << command << "for" << appId;
         emit processFailed(prettyName);
-        failureCallback();
+        if (failureCallback)
+            failureCallback();
         return;
     }
 
@@ -229,7 +236,8 @@ void Wine::runInWine(const QString &prettyName,
     {
         Aptabase::instance()->track("null-wine-game-bug"_L1, {{"command"_L1, command}});
         emit processFailed(prettyName);
-        failureCallback();
+        if (failureCallback)
+            failureCallback();
         return;
     }
     else if (!wineRoot->hasValidWine())
@@ -242,13 +250,15 @@ void Wine::runInWine(const QString &prettyName,
              {"game"_L1, wineRoot->id()},
              {"store"_L1, QMetaEnum::fromType<Game::Store>().valueToKey(static_cast<quint64>(wineRoot->store()))}});
         emit processFailed(prettyName);
-        failureCallback();
+        if (failureCallback)
+            failureCallback();
         return;
     }
 
     if (command.isEmpty())
     {
-        failureCallback();
+        if (failureCallback)
+            failureCallback();
         return;
     }
 
@@ -294,7 +304,8 @@ void Wine::runInWine(const QString &prettyName,
                 qCWarning(WineLog) << "Timed out waiting for a wine process in" << appId << "using prefix" << hostPrefix
                                    << "(the game sandbox is not running, or user namespaces are disabled)";
                 emit processFailed(prettyName);
-                failureCallback();
+                if (failureCallback)
+                    failureCallback();
             }
         };
         connect(timer, &QTimer::timeout, pending, poll);
