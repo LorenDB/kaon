@@ -160,62 +160,6 @@ namespace
         return format;
     }
 
-    // A blit into WiVRn's imported image is a no-op on this GPU. Drawing a
-    // textured triangle into the swapchain framebuffer is the write that lands.
-    bool drawStaging(QOpenGLExtraFunctions *gl, GLuint staging, int width, int height)
-    {
-        static QOpenGLShaderProgram *program = nullptr;
-        static bool failed = false;
-        if (failed)
-            return false;
-        if (program == nullptr)
-        {
-            program = new QOpenGLShaderProgram;
-            const bool linked = program->addShaderFromSourceCode(QOpenGLShader::Vertex,
-                                                                 "#version 330\n"
-                                                                 "out vec2 vUv;\n"
-                                                                 "void main() {\n"
-                                                                 "    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & "
-                                                                 "2);\n"
-                                                                 "    vUv = p;\n"
-                                                                 "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
-                                                                 "}\n") &&
-                                program->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                                                 "#version 330\n"
-                                                                 "in vec2 vUv;\n"
-                                                                 "uniform sampler2D img;\n"
-                                                                 "out vec4 color;\n"
-                                                                 "void main() { color = texture(img, vUv); }\n") &&
-                                program->link();
-            if (!linked)
-            {
-                qCWarning(OpenXrLog) << "Headset image shader failed:" << program->log();
-                delete program;
-                program = nullptr;
-                failed = true;
-                return false;
-            }
-        }
-
-        static GLuint vao = 0;
-        if (vao == 0)
-            gl->glGenVertexArrays(1, &vao);
-
-        program->bind();
-        program->setUniformValue("img", 0);
-        gl->glActiveTexture(GL_TEXTURE0);
-        gl->glBindTexture(GL_TEXTURE_2D, staging);
-        gl->glBindVertexArray(vao);
-        gl->glViewport(0, 0, width, height);
-        gl->glDisable(GL_BLEND);
-        gl->glDisable(GL_DEPTH_TEST);
-        gl->glDisable(GL_CULL_FACE);
-        gl->glDisable(GL_SCISSOR_TEST);
-        gl->glDrawArrays(GL_TRIANGLES, 0, 3);
-        program->release();
-        return true;
-    }
-
     void copyName(char *dst, size_t size, const char *src)
     {
         std::strncpy(dst, src, size - 1);
@@ -461,6 +405,10 @@ struct OpenXrLoop
     bool haveImage = false;
     int failedSwapW = 0;
     int failedSwapH = 0;
+    QOpenGLShaderProgram *stagingProgram = nullptr;
+    bool stagingShaderFailed = false;
+    GLuint stagingVao = 0;
+    bool uploadWarned = false;
 
     XrActionSet actionSet = XR_NULL_HANDLE;
     XrAction aimAction = XR_NULL_HANDLE;
@@ -981,6 +929,62 @@ struct OpenXrLoop
         return true;
     }
 
+    // A blit into WiVRn's imported image is a no-op on this GPU. Drawing a
+    // textured triangle into the swapchain framebuffer is the write that lands.
+    // GL objects are scoped to this OpenXrLoop because each session creates its
+    // own QOpenGLContext; reusing static IDs across reconnects fails with GL_INVALID_OPERATION.
+    bool drawStaging(QOpenGLExtraFunctions *gl, GLuint staging, int width, int height)
+    {
+        if (stagingShaderFailed)
+            return false;
+        if (stagingProgram == nullptr)
+        {
+            stagingProgram = new QOpenGLShaderProgram;
+            const bool linked = stagingProgram->addShaderFromSourceCode(QOpenGLShader::Vertex,
+                                                                        "#version 330\n"
+                                                                        "out vec2 vUv;\n"
+                                                                        "void main() {\n"
+                                                                        "    vec2 p = vec2((gl_VertexID << 1) & 2, "
+                                                                        "gl_VertexID & "
+                                                                        "2);\n"
+                                                                        "    vUv = p;\n"
+                                                                        "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
+                                                                        "}\n") &&
+                                stagingProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
+                                                                        "#version 330\n"
+                                                                        "in vec2 vUv;\n"
+                                                                        "uniform sampler2D img;\n"
+                                                                        "out vec4 color;\n"
+                                                                        "void main() { color = texture(img, vUv); }\n") &&
+                                stagingProgram->link();
+            if (!linked)
+            {
+                qCWarning(OpenXrLog) << "Headset image shader failed:" << stagingProgram->log();
+                delete stagingProgram;
+                stagingProgram = nullptr;
+                stagingShaderFailed = true;
+                return false;
+            }
+        }
+
+        if (stagingVao == 0)
+            gl->glGenVertexArrays(1, &stagingVao);
+
+        stagingProgram->bind();
+        stagingProgram->setUniformValue("img", 0);
+        gl->glActiveTexture(GL_TEXTURE0);
+        gl->glBindTexture(GL_TEXTURE_2D, staging);
+        gl->glBindVertexArray(stagingVao);
+        gl->glViewport(0, 0, width, height);
+        gl->glDisable(GL_BLEND);
+        gl->glDisable(GL_DEPTH_TEST);
+        gl->glDisable(GL_CULL_FACE);
+        gl->glDisable(GL_SCISSOR_TEST);
+        gl->glDrawArrays(GL_TRIANGLES, 0, 3);
+        stagingProgram->release();
+        return true;
+    }
+
     bool upload(QOpenGLExtraFunctions *gl, const QImage &image)
     {
         if (!ensureSwapchain(image.width(), image.height()))
@@ -1047,11 +1051,10 @@ struct OpenXrLoop
             if (const GLenum err = gl->glGetError(); err != GL_NO_ERROR)
             {
                 wrote = false;
-                static bool warned = false;
-                if (!warned)
+                if (!uploadWarned)
                 {
                     qCWarning(OpenXrLog) << "OpenGL rejected the headset image upload (" << int(err) << ")";
-                    warned = true;
+                    uploadWarned = true;
                 }
             }
         }
@@ -1449,8 +1452,15 @@ struct OpenXrLoop
         return !self->m_stop;
     }
 
-    void shutdown()
+    void shutdown(QOpenGLExtraFunctions *gl = nullptr)
     {
+        delete stagingProgram;
+        stagingProgram = nullptr;
+        stagingShaderFailed = false;
+        if (stagingVao != 0 && gl != nullptr)
+            gl->glDeleteVertexArrays(1, &stagingVao);
+        stagingVao = 0;
+
         destroySwapchain();
         if (raySwapchain != XR_NULL_HANDLE && api.xrDestroySwapchain != nullptr)
             api.xrDestroySwapchain(raySwapchain);
@@ -1660,7 +1670,7 @@ void OpenXrSession::run()
     m_acceptInput = false;
     if (loop.pointer.down)
         queueButton(loop.pointer.last, false);
-    loop.shutdown();
+    loop.shutdown(gl);
     context->doneCurrent();
     dlclose(library);
     if (lost)
