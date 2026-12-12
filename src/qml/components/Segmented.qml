@@ -28,6 +28,7 @@ Flow {
             height: 32
             width: optText.implicitWidth + 26
 
+            Keys.onEnterPressed: seg.picked(modelData.id)
             Keys.onReturnPressed: seg.picked(modelData.id)
             Keys.onSpacePressed: seg.picked(modelData.id)
 

@@ -327,6 +327,7 @@ Column {
             visible: !grab.listening && grab.tokens().length > 0
             width: visible ? clearText.implicitWidth + 16 : 0
 
+            Keys.onEnterPressed: grab.edited("")
             Keys.onReturnPressed: grab.edited("")
             Keys.onSpacePressed: grab.edited("")
 

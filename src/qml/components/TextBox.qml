@@ -8,11 +8,11 @@ Rectangle {
 
     // A token or other secret. Characters stay visible while the field is being edited.
     property bool conceal: false
-    property alias input: input
+    property alias input: textInput
     property string placeholder
-    property alias text: input.text
+    property alias text: textInput.text
 
-    border.color: input.activeFocus ? Theme.glassMuted : Theme.glassLine
+    border.color: textInput.activeFocus ? Theme.glassMuted : Theme.glassLine
     border.width: 1.5
     color: Theme.glassPanel
     implicitHeight: 38
@@ -24,13 +24,13 @@ Rectangle {
         cursorShape: Qt.IBeamCursor
 
         onClicked: mouse => {
-            input.forceActiveFocus();
-            input.cursorPosition = mouse.x < input.x ? 0 : input.text.length;
+            textInput.forceActiveFocus();
+            textInput.cursorPosition = mouse.x < textInput.x ? 0 : textInput.text.length;
         }
     }
 
     TextInput {
-        id: input
+        id: textInput
 
         activeFocusOnTab: true
         anchors.bottom: parent.bottom
@@ -55,7 +55,7 @@ Rectangle {
             color: Theme.glassFaint
             font.pixelSize: 14
             text: box.placeholder
-            visible: input.text === "" && !input.activeFocus
+            visible: textInput.text === "" && !textInput.activeFocus
         }
     }
 }

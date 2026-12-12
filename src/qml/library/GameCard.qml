@@ -16,6 +16,7 @@ Item {
     height: cardWidth * 1.5 + 50
     width: cardWidth
 
+    Keys.onEnterPressed: Nav.openGame(game)
     Keys.onReturnPressed: Nav.openGame(game)
     Keys.onSpacePressed: Nav.openGame(game)
 

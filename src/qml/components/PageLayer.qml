@@ -4,7 +4,7 @@ import dev.lorendb.kaon
 
 // Soft cross-fade between visor pages. Enabled only while active so a fading page does not steal input.
 Item {
-    id: layer
+    id: pageLayer
 
     property bool active: false
     // Cold start should not fade the first page in from nothing.
@@ -21,7 +21,7 @@ Item {
     z: active ? 1 : 0
 
     Behavior on shown {
-        enabled: layer.animate
+        enabled: pageLayer.animate
 
         NumberAnimation {
             duration: Theme.durationMed
@@ -30,6 +30,6 @@ Item {
     }
 
     Component.onCompleted: Qt.callLater(() => {
-                                            layer.animate = true;
+                                            pageLayer.animate = true;
                                         })
 }

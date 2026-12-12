@@ -85,6 +85,7 @@ Popup {
                 height: 38
                 width: parent.width
 
+                Keys.onEnterPressed: trigger()
                 Keys.onReturnPressed: trigger()
                 Keys.onSpacePressed: trigger()
 

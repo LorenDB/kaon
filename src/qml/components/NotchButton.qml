@@ -22,6 +22,7 @@ Item {
     height: Theme.button
     width: Theme.button
 
+    Keys.onEnterPressed: nb.clicked()
     Keys.onReturnPressed: nb.clicked()
     Keys.onSpacePressed: nb.clicked()
 
@@ -112,11 +113,11 @@ Item {
 
     Icon {
         anchors.centerIn: parent
-        anchors.horizontalCenterOffset: nb.icon === "play" ? 2 : 0
+        anchors.horizontalCenterOffset: name === "play" ? 2 : 0
         color: Theme.glassText
         opacity: nb.lit
         name: nb.phase === "running" ? "check" : nb.icon
-        size: nb.icon === "play" ? 22 : 20
+        size: name === "play" ? 22 : 20
         stroke: 2.2
         visible: nb.phase !== "waiting"
     }

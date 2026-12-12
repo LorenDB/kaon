@@ -1,6 +1,5 @@
 import QtCore
 import QtQuick
-import QtQuick.Controls.Basic
 import QtQuick.Dialogs
 
 import dev.lorendb.kaon
@@ -262,6 +261,7 @@ Item {
                 radius: 12
                 width: parent.width
 
+                Keys.onEnterPressed: exeDialog.choice = index
                 Keys.onReturnPressed: exeDialog.choice = index
                 Keys.onSpacePressed: exeDialog.choice = index
                 onActiveFocusChanged: if (activeFocus)

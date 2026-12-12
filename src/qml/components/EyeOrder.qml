@@ -210,6 +210,7 @@ Column {
                     z: dragArea.drag.active ? 2 : 1
 
                     Keys.onDeletePressed: eyes.removeAt(index)
+                    Keys.onEnterPressed: eyes.cycle(index)
                     Keys.onReturnPressed: eyes.cycle(index)
                     Keys.onSpacePressed: eyes.cycle(index)
 

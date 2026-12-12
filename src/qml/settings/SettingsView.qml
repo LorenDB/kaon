@@ -35,13 +35,13 @@ Flickable {
     acceptedButtons: Qt.NoButton
     boundsBehavior: Flickable.StopAtBounds
     clip: true
-    contentHeight: Math.max(left.height, right.y + right.height) + Theme.notchClearance + 50
+    contentHeight: Math.max(leftCol.height, rightCol.y + rightCol.height) + Theme.notchClearance + 50
 
     ScrollBar.vertical: GlassScrollBar {
     }
 
     Column {
-        id: left
+        id: leftCol
 
         width: view.colW
         x: Theme.pad
@@ -158,11 +158,11 @@ Flickable {
     }
 
     Column {
-        id: right
+        id: rightCol
 
         width: view.colW
         x: view.wide ? Theme.pad + view.colW + 40 : Theme.pad
-        y: view.wide ? 18 : left.y + left.height + 28
+        y: view.wide ? 18 : leftCol.y + leftCol.height + 28
 
         Heading {
             text: "Appearance"
@@ -382,7 +382,7 @@ Flickable {
 
         SwitchRow {
             checked: VrOverlay.enabled
-            detail: "Mirrors this window into the headset, so installs and mod settings can be changed without taking it off. SteamVR gets a dashboard tab. WiVRn and Monado float the window in front of you, on top of another app when the runtime allows an overlay session. Start the runtime yourself first; Kaon attaches on its own once it is running. The laser pointer clicks and scrolls. A larger desktop window looks sharper in VR. Text fields still need the desktop keyboard for now."
+            detail: "Mirrors this window into the headset, so installs and mod settings can be changed without taking it off. SteamVR gets a dashboard tab. WiVRn and Monado float the window in front of you, on top of another app when the runtime allows an overlay session. Start the runtime yourself first; Kaon attaches on its own once it is running. The laser pointer clicks and scrolls. A larger desktop window looks sharper in VR. SteamVR opens its virtual keyboard for text fields; OpenXR runtimes still need the desktop keyboard for now."
             text: "Show Kaon inside VR"
 
             onToggled: VrOverlay.enabled = !VrOverlay.enabled

@@ -195,7 +195,7 @@ Item {
     }
 
     Item {
-        id: top
+        id: topBar
 
         height: bar.height + 30
         width: view.width
@@ -282,7 +282,7 @@ Item {
         anchors.bottom: parent.bottom
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: top.bottom
+        anchors.top: topBar.bottom
         boundsBehavior: Flickable.StopAtBounds
         clip: true
         reuseItems: true
@@ -394,7 +394,7 @@ Item {
         visible: opacity > 0.01
         width: view.inner
         x: Theme.pad
-        y: top.height + 6
+        y: topBar.height + 6
 
         Behavior on opacity {
             NumberAnimation {

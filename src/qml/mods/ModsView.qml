@@ -232,6 +232,7 @@ Flickable {
                     height: 24
                     width: parent.width
 
+                    Keys.onEnterPressed: view.toggleSection(section.modelData.id)
                     Keys.onReturnPressed: view.toggleSection(section.modelData.id)
                     Keys.onSpacePressed: view.toggleSection(section.modelData.id)
 
@@ -375,6 +376,7 @@ Flickable {
                                             height: 54
                                             width: parent.width
 
+                                            Keys.onEnterPressed: row.toggle()
                                             Keys.onReturnPressed: row.toggle()
                                             Keys.onSpacePressed: row.toggle()
 

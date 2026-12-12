@@ -918,7 +918,7 @@ Item {
                                                          "No profile installed. The community catalog has profiles for this game.";
                                 }
                                 return profileSection.bundled
-                                        ? "No profile installed. This version includes the Avowed profile." :
+                                        ? "No profile installed. This version includes a " + view.cardMod.name + " profile." :
                                           "No profile installed. Pick a profile ZIP to import it for this game.";
                             }
                             if (profileSection.bundled)
@@ -950,7 +950,7 @@ Item {
                                 if (err !== "")
                                     Nav.notify(err, "fail");
                                 else
-                                    Nav.notify("Installed the Avowed profile for " + view.game.name);
+                                    Nav.notify("Installed the " + view.cardMod.name + " profile for " + view.game.name);
                             }
                         }
 

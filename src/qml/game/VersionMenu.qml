@@ -54,6 +54,8 @@ Item {
     implicitWidth: Math.min(260, label.implicitWidth + 46)
     opacity: locked ? 0.6 : 1
 
+    Keys.onEnterPressed: if (!picker.locked)
+                             pop.open()
     Keys.onReturnPressed: if (!picker.locked)
                               pop.open()
     Keys.onSpacePressed: if (!picker.locked)
@@ -252,6 +254,10 @@ Item {
                         visible: searchInput.text !== ""
                         width: 24
 
+                        Keys.onEnterPressed: {
+                            searchInput.text = "";
+                            releases.filterText = "";
+                        }
                         Keys.onReturnPressed: {
                             searchInput.text = "";
                             releases.filterText = "";
@@ -334,6 +340,7 @@ Item {
                         height: 46
                         width: 324
 
+                        Keys.onEnterPressed: picker.mod.setCurrentRelease(row.model.id)
                         Keys.onReturnPressed: picker.mod.setCurrentRelease(row.model.id)
                         Keys.onSpacePressed: picker.mod.setCurrentRelease(row.model.id)
 

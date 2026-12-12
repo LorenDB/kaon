@@ -40,6 +40,7 @@ Column {
         height: 32
         width: parent.width
 
+        Keys.onEnterPressed: panel.setToolsOpen(!panel.toolsOpen)
         Keys.onReturnPressed: panel.setToolsOpen(!panel.toolsOpen)
         Keys.onSpacePressed: panel.setToolsOpen(!panel.toolsOpen)
 

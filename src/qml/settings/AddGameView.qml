@@ -9,6 +9,7 @@ import dev.lorendb.kaon
 Item {
     id: view
 
+    readonly property bool looksLikeLinux: exeBox.text.trim() !== "" && !/\.exe$/i.test(exeBox.text.trim())
     readonly property string systemWine: Wine.whichWine()
     readonly property bool valid: nameBox.text.trim() !== "" && exeBox.text.trim() !== ""
 
@@ -22,6 +23,16 @@ Item {
         wineBox.text = systemWine;
         prefixBox.text = Wine.defaultWinePrefix();
         advanced.visible = false;
+        flick.contentY = 0;
+    }
+
+    Connections {
+        function onViewChanged() {
+            if (Nav.view === "addGame")
+                view.resetForm();
+        }
+
+        target: Nav
     }
 
     function submit() {
@@ -80,7 +91,7 @@ Item {
 
             Row {
                 spacing: 10
-                visible: view.systemWine === "" && wineBox.text === ""
+                visible: view.systemWine === "" && wineBox.text.trim() === "" && !view.looksLikeLinux
 
                 Led {
                     anchors.verticalCenter: parent.verticalCenter

@@ -20,6 +20,7 @@ Item {
     implicitHeight: 32
     implicitWidth: row.implicitWidth + 26
 
+    Keys.onEnterPressed: toggled()
     Keys.onReturnPressed: toggled()
     Keys.onSpacePressed: toggled()
 

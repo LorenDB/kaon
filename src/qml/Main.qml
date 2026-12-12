@@ -412,6 +412,7 @@ ApplicationWindow {
                     height: 32
                     width: tabText.implicitWidth + 28
 
+                    Keys.onEnterPressed: Nav.view = modelData.id
                     Keys.onReturnPressed: Nav.view = modelData.id
                     Keys.onSpacePressed: Nav.view = modelData.id
 
@@ -567,6 +568,7 @@ ApplicationWindow {
                 visible: search.text !== ""
                 width: 24
 
+                Keys.onEnterPressed: search.clearSearch()
                 Keys.onReturnPressed: search.clearSearch()
                 Keys.onSpacePressed: search.clearSearch()
 
@@ -851,7 +853,7 @@ ApplicationWindow {
 
     // ------------------------------------------------------------ the button in the notch
     NotchButton {
-        id: notch
+        id: notchButton
 
         readonly property bool busy: root.openStep !== undefined && root.openStep.state === "busy"
         readonly property bool canSetUp: root.inGame && GameStatus.canSetUp(root.game, GameStatus.revision)
@@ -946,7 +948,7 @@ ApplicationWindow {
     GamepadNav {
         id: pads
 
-        notch: notch
+        notch: notchButton
         searchField: search
     }
 }

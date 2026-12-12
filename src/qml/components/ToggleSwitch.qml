@@ -16,6 +16,8 @@ Item {
     implicitWidth: 42
     opacity: enabled ? 1 : 0.45
 
+    Keys.onEnterPressed: if (sw.enabled)
+                             sw.toggled()
     Keys.onReturnPressed: if (sw.enabled)
                               sw.toggled()
     Keys.onSpacePressed: if (sw.enabled)
