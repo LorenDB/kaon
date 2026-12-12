@@ -7,6 +7,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLoggingCategory>
+#include <QMutexLocker>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
@@ -56,20 +57,23 @@ public:
             m_installDir = toHost(json["install_path"_L1].toString());
             m_type = AppType::Game;
 
-            LaunchOption lo;
-            lo.executable = resolveWindowsPath(m_installDir, json["executable"_L1].toString());
-
             // Platform detection code at Heroic:
             // https://github.com/Heroic-Games-Launcher/HeroicGamesLauncher/blob/d2f0ed1c3929c78fc35b58e54bad1ccdfd5d8ed8/src/common/types/legendary.ts#L6
             // (check for updated version if Epic ever adds Linux support, I guess)
             // We are skipping Android and iOS for now, but can add those if it ever becomes a problem
             if (const auto platform = json["platform"].toString(); platform == "Windows"_L1 || platform == "Win32"_L1)
-                lo.platform = Platform::Windows;
+                defaultPlatform = Platform::Windows;
             else if (platform == "Mac"_L1)
-                lo.platform = Platform::MacOS;
-            defaultPlatform = lo.platform;
+                defaultPlatform = Platform::MacOS;
 
-            m_executables[m_executables.size()] = lo;
+            if (const auto rawExe = json["executable"_L1].toString(); !rawExe.isEmpty())
+            {
+                LaunchOption lo;
+                lo.executable = resolveWindowsPath(m_installDir, rawExe);
+                lo.platform = defaultPlatform;
+                if (QFileInfo{lo.executable}.isFile())
+                    m_executables[m_executables.size()] = lo;
+            }
 
             if (QFile metadataFile{heroicRoot + "/legendaryConfig/legendary/metadata/%1.json"_L1.arg(m_id)};
                 metadataFile.open(QIODevice::ReadOnly))
@@ -238,11 +242,14 @@ public:
             if (QFile fuelJson{m_installDir + "/fuel.json"_L1}; fuelJson.open(QIODevice::ReadOnly))
             {
                 const auto fuel = QJsonDocument::fromJson(fuelJson.readAll());
-
-                LaunchOption lo;
-                lo.platform = Platform::Windows;
-                lo.executable = resolveWindowsPath(m_installDir, fuel["Main"_L1]["Command"_L1].toString());
-                m_executables[0] = lo;
+                if (const auto cmd = fuel["Main"_L1]["Command"_L1].toString(); !cmd.isEmpty())
+                {
+                    LaunchOption lo;
+                    lo.platform = Platform::Windows;
+                    lo.executable = resolveWindowsPath(m_installDir, cmd);
+                    if (QFileInfo{lo.executable}.isFile())
+                        m_executables[0] = lo;
+                }
             }
         }
         else if (store == SubStore::Sideload)
@@ -304,29 +311,58 @@ public:
         // Kinda weird to have this here, but it doesn't work well anywhere else
         qCDebug(HeroicLog) << "Creating game:" << m_id;
 
-        // Common to all substores
+        // Common to all substores: per-game GamesConfig/<id>.json overrides Heroic's global config.json defaults.
+        QJsonObject installationInfo;
         if (QFile gamesConfig{heroicRoot + "/GamesConfig/%1.json"_L1.arg(m_id)}; gamesConfig.open(QIODevice::ReadOnly))
-        {
-            const auto installationInfo = QJsonDocument::fromJson(gamesConfig.readAll())[m_id];
+            installationInfo = QJsonDocument::fromJson(gamesConfig.readAll())[m_id].toObject();
 
-            if (m_executables.isEmpty())
+        QJsonObject defaultSettings;
+        if (QFile globalConfig{heroicRoot + "/config.json"_L1}; globalConfig.open(QIODevice::ReadOnly))
+            defaultSettings = QJsonDocument::fromJson(globalConfig.readAll())["defaultSettings"_L1].toObject();
+
+        if (m_executables.isEmpty())
+        {
+            if (const auto targetExe = installationInfo["targetExe"_L1].toString(); !targetExe.isEmpty())
             {
-                if (const auto targetExe = installationInfo["targetExe"_L1].toString(); !targetExe.isEmpty())
+                LaunchOption lo;
+                lo.executable = resolveExe(targetExe);
+                lo.platform = defaultPlatform;
+                if (QFileInfo{lo.executable}.isFile())
                 {
-                    LaunchOption lo;
-                    lo.executable = resolveExe(targetExe);
-                    lo.platform = defaultPlatform;
                     m_executables[m_executables.size()] = lo;
                     if (m_installDir.isEmpty())
                         m_installDir = QFileInfo{lo.executable}.absolutePath();
                 }
             }
+        }
 
-            const auto wineVersion = installationInfo["wineVersion"_L1].toObject();
-            auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
-            if (!sandboxPrefix.isEmpty())
-                sandboxPrefix = QDir::cleanPath(sandboxPrefix);
-            auto sandboxBinary = wineVersion["bin"_L1].toString();
+        auto wineVersion = installationInfo["wineVersion"_L1].toObject();
+        if (wineVersion["bin"_L1].toString().isEmpty())
+            wineVersion = defaultSettings["wineVersion"_L1].toObject();
+
+        auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
+        if (sandboxPrefix.isEmpty())
+        {
+            const auto defaultBase = defaultSettings["defaultWinePrefix"_L1].toString();
+            if (!defaultBase.isEmpty())
+            {
+                const auto perGameDefault = QDir::cleanPath(defaultBase + "/default/"_L1 + m_name);
+                if (QFileInfo::exists(toHost(perGameDefault)))
+                    sandboxPrefix = perGameDefault;
+                else if (QFileInfo::exists(toHost(defaultBase + "/default"_L1)))
+                    sandboxPrefix = perGameDefault;
+                else
+                    sandboxPrefix = QDir::cleanPath(defaultBase);
+            }
+        }
+        else
+        {
+            sandboxPrefix = QDir::cleanPath(sandboxPrefix);
+        }
+
+        auto sandboxBinary = wineVersion["bin"_L1].toString();
+        if (!sandboxPrefix.isEmpty() || !sandboxBinary.isEmpty())
+        {
             const bool isProton = wineVersion["type"_L1].toString().compare("proton"_L1, Qt::CaseInsensitive) == 0 ||
                                   sandboxBinary.endsWith("/proton"_L1);
 
@@ -399,6 +435,7 @@ public:
 
 QVariantList Heroic::libraries() const
 {
+    QMutexLocker lock{&m_installsMutex};
     if (m_installs.isEmpty())
         return {QVariantMap{{"store"_L1, "Heroic"_L1}, {"path"_L1, QString{}}, {"count"_L1, 0}}};
 
@@ -410,6 +447,7 @@ QVariantList Heroic::libraries() const
 
 QStringList Heroic::roots() const
 {
+    QMutexLocker lock{&m_installsMutex};
     QStringList paths;
     for (const auto &install : std::as_const(m_installs))
         paths << install.path;
@@ -462,18 +500,25 @@ void Heroic::discover(bool report)
     if (m_heroicRoot.isEmpty() && !found.isEmpty())
         m_heroicRoot = found.constFirst().path;
 
-    auto changed = found.size() != m_installs.size();
-    for (int i = 0; !changed && i < found.size(); ++i)
-        changed = found.at(i).path != m_installs.at(i).path || found.at(i).flatpakAppId != m_installs.at(i).flatpakAppId;
-    if (changed)
-        m_installs = found;
+    QList<Install> snapshot;
+    bool changed = false;
+    {
+        QMutexLocker lock{&m_installsMutex};
+        changed = found.size() != m_installs.size();
+        for (int i = 0; !changed && i < found.size(); ++i)
+            changed =
+                found.at(i).path != m_installs.at(i).path || found.at(i).flatpakAppId != m_installs.at(i).flatpakAppId;
+        if (changed)
+            m_installs = found;
+        snapshot = m_installs;
+    }
 
     if (!report && !changed)
         return;
-    if (m_installs.isEmpty())
+    if (snapshot.isEmpty())
         qCInfo(HeroicLog) << "Heroic not found";
     else
-        for (const auto &install : std::as_const(m_installs))
+        for (const auto &install : std::as_const(snapshot))
             qCInfo(HeroicLog) << "Found" << install.name << "at" << install.path;
 }
 
@@ -504,7 +549,11 @@ bool Heroic::readLibrary(QList<Game *> &games)
 {
     qCDebug(HeroicLog) << "Scanning Heroic library";
 
-    auto installs = m_installs;
+    QList<Install> installs;
+    {
+        QMutexLocker lock{&m_installsMutex};
+        installs = m_installs;
+    }
     for (auto &install : installs)
     {
         install.count = 0;
@@ -580,7 +629,10 @@ bool Heroic::readLibrary(QList<Game *> &games)
 
 void Heroic::finishScan()
 {
-    m_installs = m_scannedInstalls;
+    {
+        QMutexLocker lock{&m_installsMutex};
+        m_installs = m_scannedInstalls;
+    }
     emit librariesChanged();
 }
 

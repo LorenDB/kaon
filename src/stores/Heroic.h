@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QJsonArray>
+#include <QMutex>
 #include <QQmlEngine>
 #include <QQuickAsyncImageProvider>
 #include <QStringList>
@@ -46,6 +47,7 @@ private:
     void discover(bool report);
 
     QString m_heroicRoot;
+    mutable QMutex m_installsMutex;
     QList<Install> m_installs;
     QList<Install> m_scannedInstalls;
 };
