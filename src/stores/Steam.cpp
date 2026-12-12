@@ -757,13 +757,16 @@ public:
             }
         }
 
-        findPrefix(steamDrive, libraries, prefixes);
+        findPrefix(steamRoot, steamDrive, libraries, prefixes);
 
         if (!m_flatpakAppId.isEmpty())
         {
-            // Flatpak Steam records the host spelling, and that spelling is valid inside the sandbox.
-            m_sandboxWinePrefix = m_winePrefix;
-            m_sandboxWineBinary = m_wineBinary;
+            // Flatpak Steam records the host spelling for compatdata paths; findPrefix() preserves
+            // the sandbox spelling of m_sandboxWineBinary when remapping Flatpak Proton paths.
+            if (m_sandboxWinePrefix.isEmpty())
+                m_sandboxWinePrefix = m_winePrefix;
+            if (m_sandboxWineBinary.isEmpty())
+                m_sandboxWineBinary = m_wineBinary;
         }
 
         bool idOk = false;
@@ -778,6 +781,38 @@ public:
                 return;
             }
 
+            // Binary VDF sections are appended in post-order (appinfo.config.launch.* before appinfo.config),
+            // so resolve installdir from appinfo.config (falling back to appinfo.common) before launch entries.
+            if (m_installDir.isEmpty())
+            {
+                QString fallbackDir;
+                for (const auto &section : *sections)
+                {
+                    if (section.name != "appinfo.config"_L1 && section.name != "appinfo.common"_L1)
+                        continue;
+                    for (const auto &kv : section.keys)
+                    {
+                        if (kv.key != "installdir"_L1 || kv.type != AppInfoVDF::ValueType::String)
+                            continue;
+                        auto candidate = kv.stringValue;
+                        candidate.replace('\\'_L1, '/'_L1);
+                        if (!safeInstallDir(candidate))
+                            continue;
+                        if (section.name == "appinfo.config"_L1)
+                        {
+                            m_installDir = steamDrive + "/steamapps/common/"_L1 + candidate;
+                            break;
+                        }
+                        if (fallbackDir.isEmpty())
+                            fallbackDir = steamDrive + "/steamapps/common/"_L1 + candidate;
+                    }
+                    if (!m_installDir.isEmpty())
+                        break;
+                }
+                if (m_installDir.isEmpty() && !fallbackDir.isEmpty())
+                    m_installDir = fallbackDir;
+            }
+
             for (const auto &section : *sections)
             {
                 if (section.name.startsWith("appinfo.config.launch."_L1))
@@ -785,26 +820,34 @@ public:
                     const auto parts = section.name.split('.'_L1);
                     if (parts.size() < 4)
                         continue;
-                    const int id = parts.at(3).toInt();
-                    if (!m_executables.contains(id))
-                        m_executables[id] = {};
+                    bool launchIdOk = false;
+                    const int id = parts.at(3).toInt(&launchIdOk);
+                    if (!launchIdOk)
+                        continue;
+                    LaunchOption lo = m_executables.value(id);
+                    bool hasExecutable = !lo.executable.isEmpty();
                     for (const auto &kv : section.keys)
                     {
-                        if (kv.key == "executable"_L1 && kv.type == AppInfoVDF::ValueType::String)
-                            m_executables[id].executable = resolveWindowsPath(m_installDir, kv.stringValue);
+                        if (kv.key == "executable"_L1 && kv.type == AppInfoVDF::ValueType::String &&
+                            !kv.stringValue.isEmpty() && !m_installDir.isEmpty())
+                        {
+                            lo.executable = resolveWindowsPath(m_installDir, kv.stringValue);
+                            hasExecutable = true;
+                        }
                         else if (kv.key == "type"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
-                            if (kv.stringValue == "vr"_L1 || kv.stringValue == "openxr"_L1)
+                            if (kv.stringValue == "vr"_L1 || kv.stringValue == "openxr"_L1 ||
+                                kv.stringValue == "othervr"_L1 || kv.stringValue == "openvr"_L1)
                                 m_features.setFlag(Feature::VR);
                         }
                         else if (kv.key == "oslist"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
                             if (kv.stringValue.contains("windows"_L1))
-                                m_executables[id].platform = Platform::Windows;
-                            if (kv.stringValue.contains("linux"_L1))
-                                m_executables[id].platform = Platform::Linux;
-                            if (kv.stringValue.contains("macos"_L1))
-                                m_executables[id].platform = Platform::MacOS;
+                                lo.platform = Platform::Windows;
+                            else if (kv.stringValue.contains("linux"_L1))
+                                lo.platform = Platform::Linux;
+                            else if (kv.stringValue.contains("macos"_L1))
+                                lo.platform = Platform::MacOS;
                         }
                         else if (kv.key == "osarch"_L1)
                         {
@@ -812,11 +855,13 @@ public:
                             const QString arch =
                                 kv.type == AppInfoVDF::ValueType::String ? kv.stringValue : QString::number(kv.intValue);
                             if (arch == "32"_L1)
-                                m_executables[id].arch = Architecture::x86;
+                                lo.arch = Architecture::x86;
                             else if (arch == "64"_L1)
-                                m_executables[id].arch = Architecture::x64;
+                                lo.arch = Architecture::x64;
                         }
                     }
+                    if (hasExecutable)
+                        m_executables[id] = lo;
                 }
                 else if (section.name == "appinfo.common.library_assets.logo_position"_L1)
                 {
@@ -851,9 +896,6 @@ public:
                     {
                         if (kv.key == "name"_L1 && kv.type == AppInfoVDF::ValueType::String && m_name.isEmpty())
                             m_name = kv.stringValue;
-                        else if (kv.key == "installdir"_L1 && kv.type == AppInfoVDF::ValueType::String &&
-                                 m_installDir.isEmpty())
-                            m_installDir = steamDrive + "/steamapps/common/"_L1 + kv.stringValue;
                         else if (kv.key == "type"_L1 && kv.type == AppInfoVDF::ValueType::String)
                         {
                             const QString type = kv.stringValue.toLower();
@@ -935,7 +977,10 @@ public:
     }
 
 private:
-    void findPrefix(const QString &steamDrive, const QStringList &libraries, const PrefixIndex &prefixes)
+    void findPrefix(const QString &steamRoot,
+                    const QString &steamDrive,
+                    const QStringList &libraries,
+                    const PrefixIndex &prefixes)
     {
         // The prefix is normally in the library the game is installed to, but that isn't guaranteed.
         // prefixes lists the one Proton ran in most recently; it rewrites the version file on each launch.
@@ -963,15 +1008,49 @@ private:
         }
         const auto lines = QString::fromUtf8(file.readAll()).split('\n'_L1);
         static const QRegularExpression re("/(files|dist)/share/fonts/$");
-        auto proton = lines.value(1);
-        if (!proton.contains(re))
+        auto sandboxProton = lines.value(1);
+        if (!sandboxProton.contains(re))
         {
             qCWarning(SteamLog) << "Proton prefix for" << m_name << "at" << m_winePrefix
                                 << "has no Wine to go with it: config_info does not name a Proton build, it starts with"
                                 << lines.first(qMin(3, lines.size()));
             return;
         }
-        proton.remove(re);
+        sandboxProton.remove(re);
+
+        // Inside Flatpak Steam, config_info records sandbox paths (e.g. ~/.local/share/Steam/...).
+        // Prefer the Flatpak's own tree before falling back to a host path so dual native+Flatpak
+        // installs resolve against Flatpak Steam's Proton build.
+        auto proton = sandboxProton;
+        if (!m_flatpakAppId.isEmpty())
+        {
+            const auto home = QDir::homePath();
+            QString remapped;
+            for (const auto &prefix : {home + "/.local/share/Steam"_L1, home + "/.steam/steam"_L1, home + "/.steam/root"_L1})
+            {
+                if (sandboxProton.startsWith(prefix + '/'_L1))
+                {
+                    const auto candidate = steamRoot + sandboxProton.sliced(prefix.size());
+                    if (QFileInfo::exists(candidate))
+                    {
+                        remapped = candidate;
+                        break;
+                    }
+                }
+            }
+            if (remapped.isEmpty())
+            {
+                const auto sandboxShare = home + "/.local/share/"_L1;
+                if (sandboxProton.startsWith(sandboxShare))
+                {
+                    const auto candidate =
+                        home + "/.var/app/"_L1 + m_flatpakAppId + "/data/"_L1 + sandboxProton.sliced(sandboxShare.size());
+                    if (QFileInfo::exists(candidate))
+                        remapped = candidate;
+                }
+            }
+            proton = !remapped.isEmpty() ? remapped : normalizeSteamPath(sandboxProton, m_flatpakAppId, steamRoot);
+        }
 
         // On arm64 (the Steam Frame), Proton runs files/bin-arm64/wine when it ships one and then starts the prefix from
         // default_pfx_arm64. See Proton.__init__ in its proton script. Use the Wine the prefix was made for.
@@ -980,22 +1059,25 @@ private:
         const bool arm64 = defaultPrefix != lines.cend() ? defaultPrefix->endsWith("/default_pfx_arm64/"_L1) :
                                                            QSysInfo::currentCpuArchitecture() == "arm64"_L1;
 
-        QStringList candidates{proton + "/files/bin/wine"_L1, proton + "/dist/bin/wine"_L1};
+        QStringList suffixes{"/files/bin/wine"_L1, "/dist/bin/wine"_L1};
         if (arm64)
-            candidates.prepend(proton + "/files/bin-arm64/wine"_L1);
-        for (const auto &candidate : std::as_const(candidates))
+            suffixes.prepend("/files/bin-arm64/wine"_L1);
+        for (const auto &suffix : std::as_const(suffixes))
         {
+            const auto candidate = proton + suffix;
             if (QFileInfo{candidate}.isFile())
             {
                 m_wineBinary = candidate;
+                if (!m_flatpakAppId.isEmpty())
+                    m_sandboxWineBinary = sandboxProton + suffix;
                 break;
             }
         }
 
         if (m_wineBinary.isEmpty())
             qCWarning(SteamLog) << "Proton prefix for" << m_name << "at" << m_winePrefix
-                                << "has no Wine to go with it: config_info names" << proton
-                                << "but none of these exist:" << candidates;
+                                << "has no Wine to go with it: config_info names" << proton << "but none of" << suffixes
+                                << "exist under it";
         else
             qCDebug(SteamLog) << "Found Proton prefix for" << m_name << "at" << m_winePrefix << "with Wine" << m_wineBinary;
     }
