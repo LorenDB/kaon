@@ -81,9 +81,13 @@ QtObject {
         return group === "ready" ? ledGreen : group === "setup" ? ledAmber : group === "native" ? ledBlue : ledOff;
     }
 
+    function escapeHtml(text) {
+        return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
     // Mod info strings use Markdown links. Text only honours linkColor for StyledText, so convert them.
     function linkify(text) {
-        return text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
+        return escapeHtml(text).replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2">$1</a>');
     }
 
     function stepLed(state) {
