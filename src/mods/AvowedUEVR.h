@@ -72,9 +72,9 @@ private:
     ~AvowedUEVR() = default;
 
     QString basePath() const;
-    QString releaseDir(int releaseId) const;
-    QString injectorPath(int releaseId) const;
-    QString profileZipPath(int releaseId) const;
+    QString releaseDir(qint64 releaseId) const;
+    QString injectorPath(qint64 releaseId) const;
+    QString profileZipPath(qint64 releaseId) const;
     QString cachedReleasesPath() const;
 
     // Release id recorded when Kaon last installed the bundled profile, or 0 when it wasn't.

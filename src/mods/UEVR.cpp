@@ -244,7 +244,7 @@ void UEVR::parseReleaseInfoJson()
     const auto releases = GitHub::readCachedList(path(Paths::CachedReleasesJSON)).array();
     const auto nightlies = GitHub::readCachedList(path(Paths::CachedNightliesJSON)).array();
 
-    const int currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
+    const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
     QList<ModRelease *> parsed;
     const auto parseRelease = [this, &parsed](const QJsonValue &json, bool nightly) {
@@ -259,7 +259,7 @@ void UEVR::parseReleaseInfoJson()
         if (rx.match(name).hasMatch())
             name = name.left(name.lastIndexOf(" ("_L1) + 9) + ')';
 
-        const auto id = json["id"_L1].toInt();
+        const qint64 id = json["id"_L1].toInteger();
         const auto timestamp = QDateTime::fromString(json["published_at"_L1].toString(), Qt::ISODate);
         const auto downloaded =
             QFileInfo::exists(path(Paths::UEVRBasePath) + '/' + QString::number(id) + "/UEVRInjector.exe"_L1);
@@ -270,11 +270,11 @@ void UEVR::parseReleaseInfoJson()
             if (asset["name"_L1].toString().toLower() == "uevr.zip"_L1)
             {
                 assets.push_back({
-                    .id = asset["id"_L1].toInt(),
+                    .id = asset["id"_L1].toInteger(),
                     .name = asset["name"_L1].toString(),
                     .url = {asset["browser_download_url"_L1].toString()},
                     .timestamp = QDateTime::fromString(asset["updated_at"_L1].toString(), Qt::ISODate),
-                    .size = asset["size"_L1].toInt(),
+                    .size = asset["size"_L1].toInteger(),
                     .digest = asset["digest"_L1].toString(),
                 });
             }

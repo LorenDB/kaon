@@ -417,17 +417,17 @@ QString AvowedUEVR::basePath() const
     return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + '/' + settingsGroup();
 }
 
-QString AvowedUEVR::releaseDir(int releaseId) const
+QString AvowedUEVR::releaseDir(qint64 releaseId) const
 {
     return basePath() + '/' + QString::number(releaseId);
 }
 
-QString AvowedUEVR::injectorPath(int releaseId) const
+QString AvowedUEVR::injectorPath(qint64 releaseId) const
 {
     return releaseDir(releaseId) + "/UEVRInjector.exe"_L1;
 }
 
-QString AvowedUEVR::profileZipPath(int releaseId) const
+QString AvowedUEVR::profileZipPath(qint64 releaseId) const
 {
     // Beside the unpacked injector, not inside it. Unpacking UEVR.zip replaces that directory.
     return basePath() + '/' + QString::number(releaseId) + "-profile.zip"_L1;
@@ -466,7 +466,7 @@ void AvowedUEVR::parseReleaseInfoJson()
     if (!releases.isArray())
         return;
 
-    const int currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
+    const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
     QList<ModRelease *> parsed;
     for (const auto &release : releases.array())
@@ -484,11 +484,11 @@ void AvowedUEVR::parseReleaseInfoJson()
                 continue;
 
             ModRelease::Asset parsedAsset{
-                .id = asset["id"_L1].toInt(),
+                .id = asset["id"_L1].toInteger(),
                 .name = name,
                 .url = {asset["browser_download_url"_L1].toString()},
                 .timestamp = QDateTime::fromString(asset["updated_at"_L1].toString(), Qt::ISODate),
-                .size = asset["size"_L1].toInt(),
+                .size = asset["size"_L1].toInteger(),
                 .digest = asset["digest"_L1].toString(),
             };
             if (lower == "uevr.zip"_L1)
@@ -503,7 +503,7 @@ void AvowedUEVR::parseReleaseInfoJson()
         auto name = release["name"_L1].toString().trimmed();
         if (name.isEmpty())
             name = release["tag_name"_L1].toString();
-        const auto id = release["id"_L1].toInt();
+        const qint64 id = release["id"_L1].toInteger();
         if (id <= 0)
             continue;
 

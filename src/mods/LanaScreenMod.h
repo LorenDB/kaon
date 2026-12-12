@@ -60,7 +60,7 @@ private:
                        int store,
                        const QString &settingsId,
                        const QString &gameName,
-                       int releaseId,
+                       qint64 releaseId,
                        const QString &releaseName,
                        const QString &installDir,
                        bool ok,

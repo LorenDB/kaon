@@ -16,7 +16,7 @@ class ModRelease : public QObject
     QML_ELEMENT
     QML_UNCREATABLE("Model only object")
 
-    Q_PROPERTY(int id READ id CONSTANT)
+    Q_PROPERTY(qint64 id READ id CONSTANT)
     Q_PROPERTY(QString name READ name CONSTANT)
     Q_PROPERTY(QDateTime timestamp READ timestamp CONSTANT)
     Q_PROPERTY(bool nightly READ nightly CONSTANT)
@@ -27,11 +27,11 @@ class ModRelease : public QObject
 public:
     struct Asset
     {
-        int id = -1;
+        qint64 id = -1;
         QString name;
         QUrl url;
         QDateTime timestamp;
-        int size = 0;
+        qint64 size = 0;
         // "sha256:<hex>" when whoever published the file also published its checksum. Empty otherwise.
         QString digest;
 
@@ -40,7 +40,7 @@ public:
         bool matches(const QByteArray &data, QString *why) const;
     };
 
-    ModRelease(int id,
+    ModRelease(qint64 id,
                QString name,
                QDateTime timestamp,
                bool nightly,
@@ -49,7 +49,7 @@ public:
                QList<Asset> assets,
                QObject *parent = nullptr);
 
-    int id() const { return m_id; }
+    qint64 id() const { return m_id; }
     QString name() const { return m_name; }
     QDateTime timestamp() const { return m_timestamp; }
     bool nightly() const { return m_nightly; }
@@ -66,7 +66,7 @@ signals:
     void downloadedChanged(bool state);
 
 private:
-    int m_id = 0;
+    qint64 m_id = 0;
     QString m_name;
     QDateTime m_timestamp;
     bool m_nightly = false;
@@ -286,7 +286,7 @@ public:
     Q_INVOKABLE QString missingDependencies(const Game *game) const;
 
     ModRelease *currentRelease() const;
-    Q_INVOKABLE ModRelease *releaseFromId(const int id) const;
+    Q_INVOKABLE ModRelease *releaseFromId(const qint64 id) const;
     int downloadedCount() const;
     Q_INVOKABLE ModRelease *releaseInstalledForGame(const Game *game);
     // What to call a release where the mod isn't named next to it. "UEVR 1.05" stays as it is; a bare "0.4.0" becomes
@@ -323,7 +323,7 @@ public slots:
     void installMod(Game *game);
     virtual void uninstallMod(Game *game);
 
-    void setCurrentRelease(const int id);
+    void setCurrentRelease(const qint64 id);
 
 signals:
     void currentReleaseChanged(ModRelease *);
@@ -369,7 +369,7 @@ protected:
 
     // Use this if you need to have whatever the settings had at startup, e.g. if you need to download release information
     // before you can build the release list
-    int m_lastCurrentReleaseId = 0;
+    qint64 m_lastCurrentReleaseId = 0;
 
 private:
     virtual QList<ModRelease *> releases() const = 0;

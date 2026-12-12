@@ -59,7 +59,7 @@ private:
                        int store,
                        const QString &settingsId,
                        const QString &gameName,
-                       int releaseId,
+                       qint64 releaseId,
                        const QString &releaseName,
                        bool ok,
                        const QString &error,

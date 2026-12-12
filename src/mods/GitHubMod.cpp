@@ -254,7 +254,7 @@ void GitHubMod::parseReleaseInfoJson()
     const auto releases = GitHub::readCachedList(path(Paths::CachedReleasesJSON));
     if (!releases.isArray())
         return;
-    const int currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
+    const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
     QList<ModRelease *> parsed;
     for (const auto &release : releases.array())
@@ -268,7 +268,7 @@ void GitHubMod::parseReleaseInfoJson()
         auto name = release["name"_L1].toString();
         if (name.isEmpty())
             name = release["tag_name"_L1].toString();
-        const auto id = release["id"_L1].toInt();
+        const qint64 id = release["id"_L1].toInteger();
         const auto timestamp = QDateTime::fromString(release["published_at"_L1].toString(), Qt::ISODate);
 
         QList<ModRelease::Asset> assets;
@@ -277,11 +277,11 @@ void GitHubMod::parseReleaseInfoJson()
             if (isThisFileTheActualModDownload(asset["name"_L1].toString()))
             {
                 assets.push_back({
-                    .id = asset["id"_L1].toInt(),
+                    .id = asset["id"_L1].toInteger(),
                     .name = asset["name"_L1].toString(),
                     .url = {asset["browser_download_url"_L1].toString()},
                     .timestamp = QDateTime::fromString(asset["updated_at"_L1].toString(), Qt::ISODate),
-                    .size = asset["size"_L1].toInt(),
+                    .size = asset["size"_L1].toInteger(),
                     .digest = asset["digest"_L1].toString(),
                 });
             }

@@ -577,7 +577,8 @@ void CustomUEVR::scanInstalledBuilds(int selectId)
     if (scanned == m_entries && (selectId == 0 || (currentRelease() && currentRelease()->id() == selectId)))
         return;
 
-    const int currentId = selectId != 0 ? selectId : (currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId);
+    const qint64 currentId =
+        selectId != 0 ? selectId : (currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId);
 
     QList<ModRelease *> parsed;
     parsed.reserve(scanned.size());

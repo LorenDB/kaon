@@ -69,7 +69,7 @@ private:
                        const QString &gameId,
                        const QString &settingsId,
                        const QString &gameName,
-                       int releaseId,
+                       qint64 releaseId,
                        const QString &releaseName,
                        const Game::LaunchOption &exe,
                        const QString &dllDest,

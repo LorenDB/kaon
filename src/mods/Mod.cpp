@@ -13,7 +13,7 @@
 #include "GitHub.h"
 #include "ModsFilterModel.h"
 
-ModRelease::ModRelease(int id,
+ModRelease::ModRelease(qint64 id,
                        QString name,
                        QDateTime timestamp,
                        bool nightly,
@@ -94,7 +94,7 @@ Mod::Mod(QObject *parent)
     QTimer::singleShot(0, this, [this] {
         QSettings settings;
         settings.beginGroup(settingsGroup());
-        if (int id = settings.value("currentRelease"_L1, 0).toInt(); id != 0)
+        if (qint64 id = settings.value("currentRelease"_L1, 0).toLongLong(); id != 0)
         {
             // Most mods build their release list later and pick this up from m_lastCurrentReleaseId then
             m_lastCurrentReleaseId = id;
@@ -181,7 +181,7 @@ ModRelease *Mod::currentRelease() const
     return m_currentRelease;
 }
 
-ModRelease *Mod::releaseFromId(const int id) const
+ModRelease *Mod::releaseFromId(const qint64 id) const
 {
     for (const auto release : releases())
         if (release->id() == id)
@@ -197,7 +197,7 @@ ModRelease *Mod::releaseInstalledForGame(const Game *game)
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
-    return releaseFromId(settings.value("installedVersion"_L1).toInt());
+    return releaseFromId(settings.value("installedVersion"_L1).toLongLong());
 }
 
 QString Mod::releaseTitle(const ModRelease *release) const
@@ -272,7 +272,7 @@ QHash<int, QByteArray> Mod::roleNames() const
             {Roles::Downloaded, "downloaded"_ba}};
 }
 
-void Mod::setCurrentRelease(const int id)
+void Mod::setCurrentRelease(const qint64 id)
 {
     const auto newVersion = releaseFromId(id);
     if (!newVersion)
@@ -372,7 +372,7 @@ int ModReleaseFilter::indexFromRelease(ModRelease *release) const
     for (int i = 0; i < sourceModel()->rowCount(); ++i)
     {
         auto sourceIndex = sourceModel()->index(i, 0);
-        if (sourceModel()->data(sourceIndex, Mod::Roles::Id).toInt() == release->id())
+        if (sourceModel()->data(sourceIndex, Mod::Roles::Id).toLongLong() == release->id())
         {
             QModelIndex proxyIndex = mapFromSource(sourceIndex);
             if (proxyIndex.isValid())
@@ -460,7 +460,7 @@ bool ModReleaseFilter::filterAcceptsRow(int row, const QModelIndex &parent) cons
         return false;
 
     const auto release =
-        m_mod->releaseFromId(sourceModel()->data(sourceModel()->index(row, 0, parent), Mod::Roles::Id).toInt());
+        m_mod->releaseFromId(sourceModel()->data(sourceModel()->index(row, 0, parent), Mod::Roles::Id).toLongLong());
 
     if (!release || (!release->downloaded() && release->assets().isEmpty()))
         return false;

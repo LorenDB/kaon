@@ -569,7 +569,7 @@ void UEVRAFW::parseReleaseInfoJson()
     if (!releases.isArray())
         return;
 
-    const int currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
+    const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
     // Each GitHub release ships two injector builds. Neither is a Kaon nightly: "nightly" here means the
     // build is based on praydog's UEVR nightly, and "joeyhodge" is the UE 5.5-5.8 fork. They are listed as
@@ -592,7 +592,7 @@ void UEVRAFW::parseReleaseInfoJson()
             if (!assetName.startsWith(prefix, Qt::CaseInsensitive) || !assetName.endsWith(".zip"_L1, Qt::CaseInsensitive))
                 continue;
 
-            const auto id = asset["id"_L1].toInt();
+            const qint64 id = asset["id"_L1].toInteger();
             if (id <= 0)
                 continue;
 
@@ -606,7 +606,7 @@ void UEVRAFW::parseReleaseInfoJson()
                 .name = assetName,
                 .url = {asset["browser_download_url"_L1].toString()},
                 .timestamp = QDateTime::fromString(asset["updated_at"_L1].toString(), Qt::ISODate),
-                .size = asset["size"_L1].toInt(),
+                .size = asset["size"_L1].toInteger(),
                 .digest = asset["digest"_L1].toString(),
             });
 

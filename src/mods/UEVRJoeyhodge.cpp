@@ -228,7 +228,7 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
     if (!releases.isArray())
         return;
 
-    const int currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
+    const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
     // Most releases are only UEVRBackend.dll, to drop over an existing install, and nothing Kaon can run by itself.
     // Since October 2026 most also ship the whole of UEVR as uevr.zip, and a DIBR/Mono build of it (DIBRUEVR.zip,
@@ -258,7 +258,7 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
             if (lower != "uevr.zip"_L1 && !dibr)
                 continue;
 
-            const auto id = asset["id"_L1].toInt();
+            const qint64 id = asset["id"_L1].toInteger();
             if (id <= 0)
                 continue;
 
@@ -271,7 +271,7 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
                 .name = assetName,
                 .url = {asset["browser_download_url"_L1].toString()},
                 .timestamp = QDateTime::fromString(asset["updated_at"_L1].toString(), Qt::ISODate),
-                .size = asset["size"_L1].toInt(),
+                .size = asset["size"_L1].toInteger(),
                 .digest = asset["digest"_L1].toString(),
             });
 
