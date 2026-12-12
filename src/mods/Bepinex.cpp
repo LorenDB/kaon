@@ -279,9 +279,16 @@ void BepinexBuild::uninstallMod(Game *game)
     if (!game)
         return;
 
+    // Remove mod files before clearing the winhttp override so a locked-file failure keeps
+    // isInstalledForGame() true and lets the user retry.
+    GitHubZipExtractorMod::uninstallMod(game);
+
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
+    if (!settings.value("installedFiles"_L1).toStringList().isEmpty())
+        return;
+
     if (settings.value("addedDllOverride"_L1, false).toBool())
     {
         if (QString error; !WinePrefix::removeDllOverride(game, doorstopDll, &error))
@@ -291,8 +298,6 @@ void BepinexBuild::uninstallMod(Game *game)
         }
         settings.remove("addedDllOverride"_L1);
     }
-
-    GitHubZipExtractorMod::uninstallMod(game);
 }
 
 QMap<int, Game::LaunchOption> BepinexBuild::acceptableInstallCandidates(const Game *game) const

@@ -28,8 +28,9 @@ namespace
     // game's copy. Same override Kaon writes for the standalone BepInEx mod.
     const auto doorstopDll = "winhttp"_L1;
 
+    // Remove BepInEx last so the plugin DLL sentinel stays until dotnet/ and root files are gone.
     const QStringList loaderRelPaths = {
-        "BepInEx"_L1, "dotnet"_L1, "winhttp.dll"_L1, "doorstop_config.ini"_L1, ".doorstop_version"_L1, "changelog.txt"_L1};
+        "dotnet"_L1, "winhttp.dll"_L1, "doorstop_config.ini"_L1, ".doorstop_version"_L1, "changelog.txt"_L1, "BepInEx"_L1};
 
     bool isGameExecutable(const QString &path, const QString &exeName)
     {
