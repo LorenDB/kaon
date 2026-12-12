@@ -486,6 +486,24 @@ namespace
                     {},
                     {},
                     true),
+            setting("Loader"_L1,
+                    "CoreCLR path"_L1,
+                    "Path to coreclr.dll for IL2CPP builds."_L1,
+                    "text"_L1,
+                    {"coreclr_path"_L1},
+                    {},
+                    {},
+                    {},
+                    true),
+            setting("Loader"_L1,
+                    "CoreCLR libraries"_L1,
+                    "Folder holding the managed core libraries for IL2CPP builds."_L1,
+                    "text"_L1,
+                    {"corlib_dir"_L1},
+                    {},
+                    {},
+                    {},
+                    true),
             setting("Debugging"_L1,
                     "Mono debugger"_L1,
                     "Starts the Mono debugger server. For attaching a debugger, not for playing."_L1,
@@ -775,7 +793,7 @@ namespace
             return {ConfigText::Syntax::Yaml,
                     "The game reads this file when it starts. Hotkey changes inside the headset are not written here."_L1,
                     perfKitSpecs()};
-        if (group == "bepinex"_L1)
+        if (group == "bepinex"_L1 || group == "bepinex-il2cpp"_L1)
             return {ConfigText::Syntax::Ini, "Doorstop reads this file when the game starts."_L1, doorstopSpecs()};
         if (group == "optiscaler"_L1)
             return {ConfigText::Syntax::Ini,

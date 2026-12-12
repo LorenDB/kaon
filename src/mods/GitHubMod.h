@@ -41,11 +41,12 @@ protected:
     // reuses it instead of calling GitHub again.
     virtual QString releaseListName() const { return settingsGroup(); }
 
+    virtual void fetchReleases(int maxAgeSeconds);
+    void parseReleaseInfoJson();
+
 private:
     virtual QList<ModRelease *> releases() const final { return m_releases; }
 
-    void fetchReleases(int maxAgeSeconds);
-    void parseReleaseInfoJson();
     bool showsPrereleases() const;
     // The release a mod starts out on when it has no saved one: the newest that the version menu shows
     ModRelease *newestOfferedRelease() const;

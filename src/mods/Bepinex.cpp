@@ -1,12 +1,23 @@
 #include "Bepinex.h"
 
+#include <algorithm>
+
+#include <QDateTime>
 #include <QDir>
 #include <QFileInfo>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLoggingCategory>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
 #include <QSettings>
+#include <QUrl>
 #include <QVersionNumber>
 
+#include "DownloadManager.h"
+#include "GitHub.h"
 #include "LaunchOptions.h"
 #include "Steam.h"
 #include "WinePrefix.h"
@@ -20,6 +31,9 @@ namespace
     // https://docs.bepinex.dev/articles/advanced/proton_wine.html
     const auto doorstopDll = "winhttp"_L1;
 
+    const auto bleedingBuildsDomain = "https://builds.bepinex.dev"_L1;
+    const auto bleedingBuildsUrl = "https://builds.bepinex.dev/projects/bepinex_be"_L1;
+
     // Either way of telling Wine will do. Someone who set BepInEx up by hand, or with an older Kaon, did it in the game's
     // launch options in Steam.
     bool doorstopLoads(const Game *game)
@@ -29,36 +43,144 @@ namespace
         const auto options = Steam::instance()->launchOptions(game);
         return options && LaunchOptions::covers(*options, "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"_L1);
     }
+
+    int il2cppAssetId(const QString &os, const QString &arch)
+    {
+        const bool isLinux = os.compare("linux"_L1, Qt::CaseInsensitive) == 0;
+        const bool isX64 = arch.compare("x64"_L1, Qt::CaseInsensitive) == 0;
+        if (!isLinux && isX64)
+            return 1;
+        if (!isLinux && !isX64)
+            return 2;
+        if (isLinux && isX64)
+            return 3;
+        return 4;
+    }
+
+    // Scrapes https://builds.bepinex.dev/projects/bepinex_be into the same JSON array shape
+    // GitHubMod::parseReleaseInfoJson() already reads. Matches Rai Pal's bepinex-il2cpp.ts scraper.
+    QJsonArray parseBleedingBuildsHtml(const QByteArray &data)
+    {
+        const auto html = QString::fromUtf8(data);
+        const auto items = html.split("<div class=\"artifact-item\">"_L1);
+        if (items.size() <= 1)
+            return {};
+
+        static const QRegularExpression idRe{R"(<span\s+class="artifact-id">#(\d+)</span>)"_L1};
+        static const QRegularExpression dateRe{R"(<span\s+class="build-date">([^<]+)</span>)"_L1};
+        static const QRegularExpression fracRe{R"(\.\d+)"_L1};
+        static const QRegularExpression linkRe{
+            R"re(href="([^"]*/(BepInEx-Unity\.IL2CPP-(win|linux)-(x86|x64)-(\d+\.\d+\.\d+-be\.\d+)[^"]*\.zip))")re"_L1};
+
+        struct Build
+        {
+            int id = 0;
+            QDateTime timestamp;
+            QJsonObject json;
+        };
+        QList<Build> builds;
+
+        for (qsizetype i = 1; i < items.size(); ++i)
+        {
+            const auto &item = items.at(i);
+            const auto idMatch = idRe.match(item);
+            const auto dateMatch = dateRe.match(item);
+            if (!idMatch.hasMatch() || !dateMatch.hasMatch())
+                continue;
+
+            const int buildId = idMatch.captured(1).toInt();
+            // builds.bepinex.dev prints 7 fractional digits (e.g. .2821176+00:00); strip them so Qt::ISODate always parses.
+            auto dateText = dateMatch.captured(1).trimmed();
+            dateText.remove(fracRe);
+            const auto timestamp = QDateTime::fromString(dateText, Qt::ISODate);
+            if (!timestamp.isValid())
+                continue;
+            const auto publishedAt = timestamp.toUTC().toString(Qt::ISODate);
+
+            QJsonArray assets;
+            QSet<int> seenAssets;
+            QString version;
+            for (const auto &match : linkRe.globalMatch(item))
+            {
+                const auto href = match.captured(1);
+                const auto rawName = match.captured(2);
+                const auto os = match.captured(3);
+                const auto arch = match.captured(4);
+                version = match.captured(5);
+
+                const int assetId = il2cppAssetId(os, arch);
+                if (seenAssets.contains(assetId))
+                    continue;
+                seenAssets.insert(assetId);
+
+                const auto url = href.startsWith("http"_L1, Qt::CaseInsensitive) ? href : bleedingBuildsDomain + href;
+                assets.append(QJsonObject{
+                    {"id"_L1, assetId},
+                    {"name"_L1, QUrl::fromPercentEncoding(rawName.toUtf8())},
+                    {"browser_download_url"_L1, url},
+                    {"updated_at"_L1, publishedAt},
+                    {"size"_L1, 0},
+                    {"digest"_L1, QString{}},
+                });
+            }
+
+            if (assets.isEmpty() || version.isEmpty())
+                continue;
+
+            builds.push_back({buildId,
+                              timestamp,
+                              QJsonObject{
+                                  {"id"_L1, buildId},
+                                  {"name"_L1, version},
+                                  {"tag_name"_L1, version},
+                                  {"published_at"_L1, publishedAt},
+                                  {"draft"_L1, false},
+                                  {"prerelease"_L1, false},
+                                  {"assets"_L1, assets},
+                              }});
+        }
+
+        std::sort(builds.begin(), builds.end(), [](const Build &a, const Build &b) {
+            if (a.timestamp != b.timestamp)
+                return a.timestamp > b.timestamp;
+            return a.id > b.id;
+        });
+
+        QJsonArray out;
+        for (const auto &build : builds)
+            out.append(build.json);
+        return out;
+    }
 } // namespace
 
-Bepinex *Bepinex::instance()
-{
-    static auto b = new Bepinex;
-    return b;
-}
+// ------------------------------------------------------------ shared base
 
-Bepinex *Bepinex::create(QQmlEngine *, QJSEngine *)
-{
-    return instance();
-}
+BepinexBuild::BepinexBuild(QObject *parent)
+    : GitHubZipExtractorMod{parent}
+{}
 
-QString Bepinex::info() const
+QString BepinexBuild::info() const
 {
     return "For Windows games, Kaon also tells the game's Proton prefix to load BepInEx. A native Linux game still needs "
            "its startup script set up by hand."_L1;
 }
 
-const QLoggingCategory &Bepinex::logger() const
+const QLoggingCategory &BepinexBuild::logger() const
 {
     return BepinexLog();
 }
 
-bool Bepinex::hasFilesFor(const Game *game, const Game::LaunchOption &exe) const
+bool BepinexBuild::isIl2Cpp(const Game *game, const Game::LaunchOption &exe)
 {
-    return QFileInfo::exists(modInstallDirForGame(game, exe) + "/BepInEx/core/BepInEx.dll"_L1);
+    const auto dir = QFileInfo::exists(exe.executable) ? QFileInfo{exe.executable}.absolutePath() :
+                     game                              ? game->installDir() :
+                                                         QString{};
+    if (dir.isEmpty())
+        return false;
+    return QFileInfo::exists(dir + "/GameAssembly.dll"_L1) || QFileInfo::exists(dir + "/GameAssembly.so"_L1);
 }
 
-QString Bepinex::configFileForGame(const Game *game) const
+QString BepinexBuild::configFileForGame(const Game *game) const
 {
     if (!game)
         return {};
@@ -74,7 +196,7 @@ QString Bepinex::configFileForGame(const Game *game) const
     return {};
 }
 
-bool Bepinex::isInstalledForGame(const Game *game) const
+bool BepinexBuild::isInstalledForGame(const Game *game) const
 {
     if (!game)
         return false;
@@ -87,7 +209,7 @@ bool Bepinex::isInstalledForGame(const Game *game) const
     });
 }
 
-QString Bepinex::installHoldReason(const Game *game) const
+QString BepinexBuild::installHoldReason(const Game *game) const
 {
     if (!game)
         return {};
@@ -97,7 +219,7 @@ QString Bepinex::installHoldReason(const Game *game) const
     return windows ? WinePrefix::editHoldReason(game) : QString{};
 }
 
-void Bepinex::installModImpl(Game *game, const Game::LaunchOption &exe)
+void BepinexBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
 {
     const bool windows = exe.platform == Game::Platform::Windows;
     if (windows)
@@ -129,8 +251,7 @@ void Bepinex::installModImpl(Game *game, const Game::LaunchOption &exe)
     }
     else if (windows)
     {
-        ensureDoorstopSearchPath(game, exe);
-        ensureLegacyEntrypoint(game, exe);
+        applyWindowsFixups(game, exe);
 
         QSettings settings;
         settings.beginGroup(settingsGroup());
@@ -153,7 +274,7 @@ void Bepinex::installModImpl(Game *game, const Game::LaunchOption &exe)
     Mod::installModImpl(game, exe);
 }
 
-void Bepinex::uninstallMod(Game *game)
+void BepinexBuild::uninstallMod(Game *game)
 {
     if (!game)
         return;
@@ -172,6 +293,76 @@ void Bepinex::uninstallMod(Game *game)
     }
 
     GitHubZipExtractorMod::uninstallMod(game);
+}
+
+QMap<int, Game::LaunchOption> BepinexBuild::acceptableInstallCandidates(const Game *game) const
+{
+    auto options = GitHubZipExtractorMod::acceptableInstallCandidates(game);
+    options.removeIf([this, game](const std::pair<int, Game::LaunchOption> &exe) {
+        if (isIl2Cpp(game, exe.second) != forIl2Cpp())
+            return true;
+        // BepInEx 6 IL2CPP bleeding-edge builds only ship Linux x64 (Windows has both x64 and x86).
+        if (forIl2Cpp() && exe.second.platform == Game::Platform::Linux && exe.second.arch == Game::Architecture::x86)
+            return true;
+        return false;
+    });
+    return options;
+}
+
+ModRelease::Asset BepinexBuild::chooseAssetToInstall(const Game *game, const Game::LaunchOption &exe) const
+{
+    Q_UNUSED(game)
+    auto assets = currentRelease()->assets();
+    assets.removeIf([&exe](const ModRelease::Asset &asset) {
+        if (exe.arch == Game::Architecture::x64)
+            return !asset.name.contains("x64"_L1, Qt::CaseInsensitive);
+        else if (exe.arch == Game::Architecture::x86)
+            return !asset.name.contains("x86"_L1, Qt::CaseInsensitive);
+        return true;
+    });
+
+    assets.removeIf([&exe](const ModRelease::Asset &asset) {
+        if (exe.platform == Game::Platform::Linux)
+            return !asset.name.contains("linux"_L1, Qt::CaseInsensitive) &&
+                   !asset.name.contains("unix"_L1, Qt::CaseInsensitive);
+        else if (exe.platform == Game::Platform::Windows)
+            return !asset.name.contains("win"_L1, Qt::CaseInsensitive) &&
+                   !asset.name.startsWith("BepInEx_x"_L1, Qt::CaseInsensitive);
+        return true;
+    });
+
+    if (assets.size() > 0)
+        return assets.constFirst();
+    else
+        return {};
+}
+
+// ------------------------------------------------------------ Mono (BepInEx 5)
+
+Bepinex::Bepinex(QObject *parent)
+    : BepinexBuild{parent}
+{}
+
+Bepinex *Bepinex::instance()
+{
+    static auto b = new Bepinex;
+    return b;
+}
+
+Bepinex *Bepinex::create(QQmlEngine *, QJSEngine *)
+{
+    return instance();
+}
+
+bool Bepinex::hasFilesFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    return QFileInfo::exists(modInstallDirForGame(game, exe) + "/BepInEx/core/BepInEx.dll"_L1);
+}
+
+void Bepinex::applyWindowsFixups(Game *game, const Game::LaunchOption &exe) const
+{
+    ensureDoorstopSearchPath(game, exe);
+    ensureLegacyEntrypoint(game, exe);
 }
 
 void Bepinex::ensureDoorstopSearchPath(const Game *game, const Game::LaunchOption &exe) const
@@ -373,18 +564,6 @@ void Bepinex::ensureLegacyEntrypoint(const Game *game, const Game::LaunchOption 
     qCInfo(BepinexLog) << "Set BepInEx entry point to MonoBehaviour for Unity" << version;
 }
 
-QMap<int, Game::LaunchOption> Bepinex::acceptableInstallCandidates(const Game *game) const
-{
-    auto options = GitHubZipExtractorMod::acceptableInstallCandidates(game);
-    options.removeIf([this, game](const std::pair<int, Game::LaunchOption> &exe) {
-        // Filter out IL2CPP builds (I seriously doubt that there are any games with both IL2CPP and Mono builds available at
-        // the same time, but who knows. People do crazy things sometimes).
-        return QFileInfo::exists(modInstallDirForGame(game, exe.second) + "/GameAssembly.dll"_L1) ||
-               QFileInfo::exists(modInstallDirForGame(game, exe.second) + "/GameAssembly.so"_L1);
-    });
-    return options;
-}
-
 bool Bepinex::isThisFileTheActualModDownload(const QString &file) const
 {
     return file.startsWith("BepInEx"_L1, Qt::CaseInsensitive) &&
@@ -393,33 +572,67 @@ bool Bepinex::isThisFileTheActualModDownload(const QString &file) const
            !file.contains("IL2CPP"_L1, Qt::CaseInsensitive) && !file.contains("NET."_L1, Qt::CaseInsensitive);
 }
 
-ModRelease::Asset Bepinex::chooseAssetToInstall(const Game *game, const Game::LaunchOption &exe) const
+// ------------------------------------------------------------ IL2CPP (BepInEx 6 BE)
+
+BepinexIl2Cpp::BepinexIl2Cpp(QObject *parent)
+    : BepinexBuild{parent}
+{}
+
+BepinexIl2Cpp *BepinexIl2Cpp::instance()
 {
-    auto assets = currentRelease()->assets();
-    assets.removeIf([game, &exe](const ModRelease::Asset &asset) {
-        if (exe.arch == Game::Architecture::x64)
-            return !asset.name.contains("x64"_L1, Qt::CaseInsensitive);
-        else if (exe.arch == Game::Architecture::x86)
-            return !asset.name.contains("x86"_L1, Qt::CaseInsensitive);
-        return true;
-    });
-
-    assets.removeIf([game, &exe](const ModRelease::Asset &asset) {
-        if (exe.platform == Game::Platform::Linux)
-            return !asset.name.contains("linux"_L1, Qt::CaseInsensitive) &&
-                   !asset.name.contains("unix"_L1, Qt::CaseInsensitive);
-        else if (exe.platform == Game::Platform::Windows)
-            return !asset.name.contains("win"_L1, Qt::CaseInsensitive) &&
-                   !asset.name.startsWith("BepInEx_x"_L1, Qt::CaseInsensitive);
-        return true;
-    });
-
-    if (assets.size() > 0)
-        return assets.constFirst();
-    else
-        return {};
+    static auto b = new BepinexIl2Cpp;
+    return b;
 }
 
-Bepinex::Bepinex(QObject *parent)
-    : GitHubZipExtractorMod{parent}
-{}
+BepinexIl2Cpp *BepinexIl2Cpp::create(QQmlEngine *, QJSEngine *)
+{
+    return instance();
+}
+
+bool BepinexIl2Cpp::hasFilesFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    return QFileInfo::exists(modInstallDirForGame(game, exe) + "/BepInEx/core/BepInEx.Unity.IL2CPP.dll"_L1);
+}
+
+bool BepinexIl2Cpp::isThisFileTheActualModDownload(const QString &file) const
+{
+    return file.startsWith("BepInEx-Unity.IL2CPP-"_L1, Qt::CaseInsensitive) &&
+           (file.contains("-win-"_L1, Qt::CaseInsensitive) || file.contains("-linux-"_L1, Qt::CaseInsensitive)) &&
+           file.endsWith(".zip"_L1, Qt::CaseInsensitive);
+}
+
+void BepinexIl2Cpp::fetchReleases(int maxAgeSeconds)
+{
+    const auto cacheFile = path(Paths::CachedReleasesJSON);
+    if (GitHub::cacheIsFresh(cacheFile, maxAgeSeconds))
+    {
+        qCDebug(BepinexLog) << "BepInEx (IL2CPP) release list was checked recently; using the saved copy";
+        return;
+    }
+
+    DownloadManager::instance()->download(
+        QNetworkRequest{QUrl{bleedingBuildsUrl}},
+        "%1 release information"_L1.arg(displayName()),
+        false,
+        [this, cacheFile](const QByteArray &data) {
+            const auto releases = parseBleedingBuildsHtml(data);
+            if (releases.isEmpty())
+            {
+                qCWarning(BepinexLog) << "Could not parse any IL2CPP builds from" << bleedingBuildsUrl;
+                return;
+            }
+
+            QSaveFile cache{cacheFile};
+            const auto bytes = QJsonDocument{releases}.toJson(QJsonDocument::Compact);
+            if (!cache.open(QIODevice::WriteOnly) || cache.write(bytes) != bytes.size() || !cache.commit())
+            {
+                qCWarning(BepinexLog) << "Could not write" << cacheFile << ":" << cache.errorString();
+                return;
+            }
+            GitHub::noteCacheChecked(cacheFile);
+            parseReleaseInfoJson();
+        },
+        [](const QNetworkReply::NetworkError, const QString &errorMessage) {
+            qCInfo(BepinexLog) << "Error while fetching BepInEx (IL2CPP) releases:" << errorMessage;
+        });
+}

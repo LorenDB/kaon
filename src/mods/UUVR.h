@@ -4,9 +4,12 @@
 
 #include "GitHubMod.h"
 
-// UUVR comes in a build for each generation of Unity's VR support. Both install the same way, on top of BepInEx, and
-// a game gets the one its Unity version can load. The split follows the mod's own installer, Rai Pal:
-// https://github.com/Raicuparta/rai-pal-db/blob/main/mod-db/2/mods.json
+class BepinexBuild;
+
+// UUVR comes in a build for each generation of Unity's VR support and scripting backend (Mono modern, Mono legacy, and
+// IL2CPP legacy). All install the same way, on top of the matching BepInEx build, and a game gets the one its Unity
+// version and scripting backend can load. The split follows the mod's own installer, Rai Pal:
+// https://github.com/Raicuparta/rai-pal-db/blob/main/scripts/mod-db/bepinex/mods/uuvr.ts
 class UuvrBuild : public GitHubZipExtractorMod
 {
     Q_OBJECT
@@ -31,6 +34,8 @@ protected:
     virtual QString assetName() const = 0;
     // A null version means the game's files didn't say which Unity made them
     virtual bool supportsUnity(const QVersionNumber &version) const = 0;
+    virtual bool forIl2Cpp() const { return false; }
+    BepinexBuild *bepinex() const;
     QString homepage() const final { return "https://github.com/Raicuparta/uuvr"_L1; }
 
     void installModImpl(Game *game, const Game::LaunchOption &exe) override;
@@ -43,7 +48,7 @@ protected:
     QString modInstallDirForGame(const Game *game, const Game::LaunchOption &executable) const final;
 };
 
-// For Unity 2018.4 and newer, which load VR through XR plugins
+// For Unity 2018.4 and newer (Mono), which load VR through XR plugins
 class UUVR : public UuvrBuild
 {
     Q_OBJECT
@@ -69,7 +74,7 @@ private:
     ~UUVR() = default;
 };
 
-// For older Unity, with VR built into the engine. Its last release is 0.3.1.
+// For older Unity (Mono), with VR built into the engine.
 class UUVRLegacy : public UuvrBuild
 {
     Q_OBJECT
@@ -93,4 +98,31 @@ protected:
 private:
     explicit UUVRLegacy(QObject *parent = nullptr);
     ~UUVRLegacy() = default;
+};
+
+// For IL2CPP games on Unity 2019 and older, using Unity's built-in OpenVR (removed in Unity 2020).
+class UUVRIl2Cpp : public UuvrBuild
+{
+    Q_OBJECT
+    QML_ELEMENT
+    QML_SINGLETON
+
+public:
+    static UUVRIl2Cpp *instance();
+    static UUVRIl2Cpp *create(QQmlEngine *, QJSEngine *);
+
+    QString displayName() const final { return "UUVR IL2CPP"_L1; }
+    QString settingsGroup() const final { return "uuvr-il2cpp"_L1; }
+    QString description() const final { return "VR mod for IL2CPP games made with Unity 2019 and older."_L1; }
+    QString info() const final;
+    const QLoggingCategory &logger() const final;
+
+protected:
+    QString assetName() const final { return "uuvr-il2cpp-legacy.zip"_L1; }
+    bool supportsUnity(const QVersionNumber &version) const final;
+    bool forIl2Cpp() const final { return true; }
+
+private:
+    explicit UUVRIl2Cpp(QObject *parent = nullptr);
+    ~UUVRIl2Cpp() = default;
 };

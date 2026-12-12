@@ -12,14 +12,25 @@ namespace
 {
     // The first Unity whose XR plugin system the modern build can use
     const QVersionNumber firstModernUnity{2018, 4};
+    // Unity 2020 removed the built-in OpenVR backend that UUVR's legacy builds use
+    const QVersionNumber firstPostLegacyUnity{2020, 0};
 } // namespace
 
 UuvrBuild::UuvrBuild(QObject *parent)
     : GitHubZipExtractorMod{parent}
 {}
 
+BepinexBuild *UuvrBuild::bepinex() const
+{
+    if (forIl2Cpp())
+        return BepinexIl2Cpp::instance();
+    return Bepinex::instance();
+}
+
 QList<Mod *> UuvrBuild::dependencies() const
 {
+    if (forIl2Cpp())
+        return {BepinexIl2Cpp::instance(), BepInExConfigManagerIl2Cpp::instance()};
     return {Bepinex::instance(), BepInExConfigManager::instance()};
 }
 
@@ -40,10 +51,7 @@ QMap<int, Game::LaunchOption> UuvrBuild::acceptableInstallCandidates(const Game 
 
     auto options = GitHubZipExtractorMod::acceptableInstallCandidates(game);
     options.removeIf([this, game](const std::pair<int, Game::LaunchOption> &exe) {
-        // Filter out IL2CPP builds (I seriously doubt that there are any games with both IL2CPP and Mono builds available at
-        // the same time, but who knows. People do crazy things sometimes.
-        return QFileInfo::exists(GitHubZipExtractorMod::modInstallDirForGame(game, exe.second) + "/GameAssembly.dll"_L1) ||
-               QFileInfo::exists(GitHubZipExtractorMod::modInstallDirForGame(game, exe.second) + "/GameAssembly.so"_L1);
+        return BepinexBuild::isIl2Cpp(game, exe.second) != forIl2Cpp();
     });
     return options;
 }
@@ -52,15 +60,22 @@ bool UuvrBuild::fitsAnotherBuild(const Game *game) const
 {
     if (!game || !supportsUnity(game->engineVersion()))
         return false;
-    // An IL2CPP game is IL2CPP whichever build runs, and UUVR can't load into it
+    // A Unity game keeps its scripting backend (Mono or IL2CPP) across builds, so check whichever build is on disk.
+    bool sawExisting = false;
+    bool il2cpp = false;
     for (const auto &exe : game->executables())
     {
         if (!QFileInfo::exists(exe.executable))
             continue;
-        const auto dir = GitHubZipExtractorMod::modInstallDirForGame(game, exe);
-        if (QFileInfo::exists(dir + "/GameAssembly.dll"_L1) || QFileInfo::exists(dir + "/GameAssembly.so"_L1))
-            return false;
+        sawExisting = true;
+        if (BepinexBuild::isIl2Cpp(game, exe))
+        {
+            il2cpp = true;
+            break;
+        }
     }
+    if (!sawExisting || il2cpp != forIl2Cpp())
+        return false;
     return GitHubZipExtractorMod::fitsAnotherBuild(game);
 }
 
@@ -69,7 +84,7 @@ QList<Game::LaunchOption> UuvrBuild::preferredInstallCandidates(const Game *game
     // UUVR is a BepInEx plugin, so it belongs next to the executable BepInEx was installed for
     QList<Game::LaunchOption> withBepinex;
     for (const auto &exe : all)
-        if (Bepinex::instance()->hasFilesFor(game, exe))
+        if (bepinex()->hasFilesFor(game, exe))
             withBepinex << exe;
     return withBepinex.isEmpty() ? all : withBepinex;
 }
@@ -90,9 +105,9 @@ void UuvrBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
         return;
 
     // UUVR is useless without a working BepInEx. If BepInEx was installed outside Kaon (so Bepinex::installModImpl
-    // never ran its own fixups), make sure the doorstop config still works for games with a bundled MonoMod, and that
-    // Unity older than 5.5 gets the entry point those games need.
-    if (exe.platform == Game::Platform::Windows)
+    // never ran its own fixups), make sure Mono's doorstop config still works for games with a bundled MonoMod, and
+    // that Unity older than 5.5 gets the entry point those games need.
+    if (!forIl2Cpp() && exe.platform == Game::Platform::Windows)
     {
         Bepinex::instance()->ensureDoorstopSearchPath(game, exe);
         Bepinex::instance()->ensureLegacyEntrypoint(game, exe);
@@ -101,7 +116,7 @@ void UuvrBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
     Mod::installModImpl(game, exe);
 }
 
-// ------------------------------------------------------------ modern
+// ------------------------------------------------------------ modern (Mono)
 
 UUVR::UUVR(QObject *parent)
     : UuvrBuild{parent}
@@ -136,7 +151,7 @@ bool UUVR::supportsUnity(const QVersionNumber &version) const
     return version.isNull() || version >= firstModernUnity;
 }
 
-// ------------------------------------------------------------ legacy
+// ------------------------------------------------------------ legacy (Mono)
 
 UUVRLegacy::UUVRLegacy(QObject *parent)
     : UuvrBuild{parent}
@@ -167,4 +182,39 @@ QString UUVRLegacy::info() const
 bool UUVRLegacy::supportsUnity(const QVersionNumber &version) const
 {
     return !version.isNull() && version < firstModernUnity;
+}
+
+// ------------------------------------------------------------ legacy (IL2CPP)
+
+UUVRIl2Cpp::UUVRIl2Cpp(QObject *parent)
+    : UuvrBuild{parent}
+{}
+
+UUVRIl2Cpp *UUVRIl2Cpp::instance()
+{
+    static auto u = new UUVRIl2Cpp;
+    return u;
+}
+
+UUVRIl2Cpp *UUVRIl2Cpp::create(QQmlEngine *, QJSEngine *)
+{
+    return instance();
+}
+
+const QLoggingCategory &UUVRIl2Cpp::logger() const
+{
+    return UUVRLog();
+}
+
+QString UUVRIl2Cpp::info() const
+{
+    return "Uses OpenVR only, so start SteamVR before the game. Runs on BepInEx (IL2CPP), which Kaon installs with it. "
+           "Press F5 in the game for its settings."_L1;
+}
+
+bool UUVRIl2Cpp::supportsUnity(const QVersionNumber &version) const
+{
+    // Only the legacy build exists for IL2CPP, matching Rai Pal's maximum major version of 2019. When the game's
+    // files didn't say which Unity made them, offer it anyway since there is no other IL2CPP build to collide with.
+    return version.isNull() || version < firstPostLegacyUnity;
 }

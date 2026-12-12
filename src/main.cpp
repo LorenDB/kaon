@@ -140,7 +140,9 @@ int main(int argc, char *argv[])
 
     AvowedUEVR::instance();
     BepInExConfigManager::instance();
+    BepInExConfigManagerIl2Cpp::instance();
     Bepinex::instance();
+    BepinexIl2Cpp::instance();
     CustomGames::instance();
     CustomUEVR::instance();
     CyberpunkVR::instance();
@@ -161,6 +163,7 @@ int main(int argc, char *argv[])
     UEVRJoeyhodge::instance();
     UevrProfileCatalog::instance();
     UUVR::instance();
+    UUVRIl2Cpp::instance();
     UUVRLegacy::instance();
     UpdateChecker::instance();
     VrOverlay::instance();
