@@ -232,7 +232,8 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
 
     // Most releases are only UEVRBackend.dll, to drop over an existing install, and nothing Kaon can run by itself.
     // Since October 2026 most also ship the whole of UEVR as uevr.zip, and a DIBR/Mono build of it (DIBRUEVR.zip,
-    // later DIBRMONOuevr.zip). Each zip is a version of its own, so the release id is the asset's: those are unique.
+    // DIBRMONOuevr.zip, or MONODIBRuevr.zip). Each zip is a version of its own, so the release id is the asset's:
+    // those are unique.
     QList<ModRelease *> parsed;
     // Where nothing was picked yet: the newest regular build. GitHub lists the DIBR zip first, and the releases by when
     // they were created, not published.
@@ -252,7 +253,8 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
         {
             const auto assetName = asset["name"_L1].toString();
             const auto lower = assetName.toLower();
-            const bool dibr = lower.startsWith("dibr"_L1) && lower.endsWith("uevr.zip"_L1);
+            const bool dibr =
+                (lower.startsWith("dibr"_L1) || lower.startsWith("monodibr"_L1)) && lower.endsWith("uevr.zip"_L1);
             if (lower != "uevr.zip"_L1 && !dibr)
                 continue;
 

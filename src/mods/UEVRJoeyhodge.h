@@ -17,7 +17,7 @@ public:
     Mod::Type type() const override { return Mod::Type::Launchable; }
     QString displayName() const final { return "UEVR (joeyhodge)"_L1; }
     QString settingsGroup() const final { return "uevr-joeyhodge"_L1; }
-    QString description() const final { return "UEVR fork with frequent fixes for UE 5.5-5.8 and particular games."_L1; }
+    QString description() const final { return "UEVR fork with frequent fixes for UE 5.5-5.9 and particular games."_L1; }
     QString homepage() const final { return "https://github.com/joeyhodge/UEVR"_L1; }
     QString info() const final;
     const QLoggingCategory &logger() const final;
