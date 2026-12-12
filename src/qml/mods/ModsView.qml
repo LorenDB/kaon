@@ -505,6 +505,28 @@ Flickable {
                                                 }
                                             }
 
+                                            Flow {
+                                                spacing: 8
+                                                visible: row.modelData.userManaged
+                                                width: parent.width
+
+                                                VButton {
+                                                    icon: "plus"
+                                                    small: true
+                                                    text: "Install custom UEVR..."
+
+                                                    onClicked: Nav.installCustomUevr()
+                                                }
+
+                                                VButton {
+                                                    icon: "folder"
+                                                    small: true
+                                                    text: "Open custom UEVR folder"
+
+                                                    onClicked: CustomUEVR.openCustomFolder()
+                                                }
+                                            }
+
                                             LaunchOptions {
                                                 options: row.open ? row.modelData.launchOptions : ""
                                             }

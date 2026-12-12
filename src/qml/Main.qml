@@ -25,11 +25,14 @@ ApplicationWindow {
     property bool keepModConfig: false
     property bool keepMods: false
     property bool keepSettings: false
-    // Drives notch flatten + button fade. 1 = nose cut + button, 0 = flat visor.
-    property real notchReveal: 1
     readonly property bool launching: inGame && Launcher.game === game && Launcher.phase !== Launcher.Idle
     // Too little room on the bottom strip for the game's buttons; they move into its menu
     readonly property bool narrow: width < 820
+    // Drives notch flatten + button fade. 1 = nose cut + button, 0 = flat visor.
+    property real notchReveal: 1
+
+    // Collapse the nose cut (and content padding that follows it) when the notch button is hidden.
+    readonly property bool notchWanted: Nav.view === "addGame" || root.inGame || Steam.hasSteamVR
     readonly property var openStep: inGame ? GameStatus.steps(game, GameStatus.revision).find(s => s.state !== "ok"
                                                                                                    && s.state !== "warn") :
                                              undefined
@@ -118,6 +121,12 @@ ApplicationWindow {
     Behavior on color {
         ColorAnimation {
             duration: Theme.durationMed
+        }
+    }
+    Behavior on notchReveal {
+        NumberAnimation {
+            duration: Theme.durationMed
+            easing.type: Theme.easeInOut
         }
     }
 
@@ -298,25 +307,15 @@ ApplicationWindow {
         anchors.fill: parent
     }
 
-    // Collapse the nose cut (and content padding that follows it) when the notch button is hidden.
-    readonly property bool notchWanted: Nav.view === "addGame" || root.inGame || Steam.hasSteamVR
-
     Binding {
-        target: root
         property: "notchReveal"
+        target: root
         value: root.notchWanted ? 1 : 0
     }
 
-    Behavior on notchReveal {
-        NumberAnimation {
-            duration: Theme.durationMed
-            easing.type: Theme.easeInOut
-        }
-    }
-
     Binding {
-        target: Theme
         property: "notchClearance"
+        target: Theme
         value: Theme.notchHeight * root.notchReveal
     }
 
@@ -450,8 +449,8 @@ ApplicationWindow {
             border.width: 1.5
             color: Theme.shellDeep
             height: 34
-            radius: 17
             opacity: Nav.view === "library" ? 1 : 0
+            radius: 17
             visible: opacity > 0.01
             width: Math.min(300, root.width * 0.28)
 
@@ -654,8 +653,8 @@ ApplicationWindow {
             anchors.left: parent.left
             anchors.leftMargin: Theme.side + 14
             anchors.verticalCenter: parent.verticalCenter
-            spacing: 10
             opacity: root.statusText !== "" ? 1 : 0
+            spacing: 10
             visible: opacity > 0.01
 
             Behavior on opacity {
@@ -667,8 +666,8 @@ ApplicationWindow {
 
             Led {
                 anchors.verticalCenter: parent.verticalCenter
-                blinking: root.downloading || ((Launcher.phase === Launcher.Countdown
-                                               || Launcher.phase === Launcher.WaitingForGame) && Launcher.game !== root.game)
+                blinking: root.downloading || ((Launcher.phase === Launcher.Countdown || Launcher.phase
+                                                === Launcher.WaitingForGame) && Launcher.game !== root.game)
                 color: {
                     if (root.downloading || Launcher.phase !== Launcher.Idle)
                         return Theme.ledGreen;
@@ -753,19 +752,18 @@ ApplicationWindow {
                         GameStatus.canPullUevrLogs(root.game, GameStatus.revision) ? {
                                                                                          "icon": "copy",
                                                                                          "text": "Copy UEVR logs",
-                                                                                         "run": () => GameStatus.pullUevrLogs(root.game)
-                                                                                     } : null,
-                        root.game !== null && root.game.canOpenSettings ? {
-                                                                              "icon": "external",
-                                                                              "text": "Steam properties",
-                                                                              "run": () => GameStatus.openSteamProperties(
-                                                                                               root.game)
-                                                                          } : null, root.game !== null && root.game.store
-                        === Game.Custom ? {
-                                              "icon": "trash",
-                                              "text": "Remove from Kaon",
-                                              "run": root.removeGame
-                                          } : null]
+                                                                                         "run": () => GameStatus.pullUevrLogs(
+                                                                                                          root.game)
+                                                                                     } : null, root.game !== null
+                        && root.game.canOpenSettings ? {
+                                                           "icon": "external",
+                                                           "text": "Steam properties",
+                                                           "run": () => GameStatus.openSteamProperties(root.game)
+                                                       } : null, root.game !== null && root.game.store === Game.Custom ? {
+                                                                                                                             "icon": "trash",
+                                                                                                                             "text": "Remove from Kaon",
+                                                                                                                             "run": root.removeGame
+                                                                                                                         } : null]
                     x: more.width - width
                     y: -height - 10
                 }
@@ -792,6 +790,16 @@ ApplicationWindow {
             }
 
             VButton {
+                icon: "plus"
+                shellStyle: true
+                small: true
+                text: "Install custom UEVR..."
+                visible: Nav.view === "mods"
+
+                onClicked: Nav.installCustomUevr()
+            }
+
+            VButton {
                 shellStyle: true
                 small: true
                 text: "Cancel"
@@ -809,10 +817,6 @@ ApplicationWindow {
         readonly property bool busy: root.openStep !== undefined && root.openStep.state === "busy"
         readonly property bool canSetUp: root.inGame && GameStatus.canSetUp(root.game, GameStatus.revision)
 
-        // Rescan lives on the bottom strip only. On the library the notch is Start SteamVR, or hidden.
-        opacity: root.notchReveal
-        scale: 0.82 + 0.18 * root.notchReveal
-        visible: root.notchReveal > 0.01
         enabled: {
             if (!root.notchWanted)
                 return false;
@@ -835,9 +839,13 @@ ApplicationWindow {
                 return "play";
             // The button does whatever the first open step needs, and shows which kind of thing that is
             const action = canSetUp || root.openStep === undefined ? "" : root.openStep.action;
-            return action === "launchOnce" ? "play" : action === "steamSettings" ? "external" : action === "refresh"
-                                                                                   || action === "rescan" ? "refresh" :
-                                                                                                            "download";
+            return action === "launchOnce" ? "play" : action === "steamSettings" ? "external" : action
+                                                                                   === "installCustomUevr" ? "plus" : action
+                                                                                                             === "refresh"
+                                                                                                             || action
+                                                                                                             === "rescan"
+                                                                                                             ? "refresh" :
+                                                                                                               "download";
         }
         label: {
             if (Nav.view === "addGame")
@@ -857,11 +865,18 @@ ApplicationWindow {
             return root.group === "none" ? "Play" : "Play in VR";
         }
         led: !root.inGame ? Theme.ledOff : root.launching ? Theme.ledGreen : Theme.led(root.group)
+
+        // Rescan lives on the bottom strip only. On the library the notch is Start SteamVR, or hidden.
+        opacity: root.notchReveal
         phase: root.launching ? (Launcher.phase === Launcher.Countdown ? "waiting" : Launcher.phase
-                                                                               === Launcher.WaitingForGame ? "starting" : "running") : busy ? "starting" : ""
+                                                                         === Launcher.WaitingForGame ? "starting" :
+                                                                                                       "running") : busy
+                                ? "starting" : ""
         progress: root.launching && Launcher.phase === Launcher.Countdown && Launcher.total > 0 ? Launcher.remaining
                                                                                                   / Launcher.total : 1
+        scale: 0.82 + 0.18 * root.notchReveal
         seconds: Launcher.remaining
+        visible: root.notchReveal > 0.01
         x: (root.width - width) / 2
         y: root.height - Theme.bottomStrap - height / 2
 
@@ -871,7 +886,8 @@ ApplicationWindow {
             else if (!root.inGame)
                 root.startSteamVr();
             else if (root.launching)
-                Launcher.phase === Launcher.Countdown || Launcher.phase === Launcher.WaitingForGame ? Launcher.openModNow() : Launcher.stop();
+                Launcher.phase === Launcher.Countdown || Launcher.phase === Launcher.WaitingForGame ? Launcher.openModNow() :
+                                                                                                      Launcher.stop();
             else if (root.group === "setup") {
                 if (canSetUp)
                     GameStatus.setUp(root.game);

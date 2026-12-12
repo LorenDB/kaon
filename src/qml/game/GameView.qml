@@ -64,10 +64,12 @@ Item {
 
         const flatpak = g.flatpakAppId ? "Flatpak " : "";
         const where = g.store === Game.Steam ? "on " + flatpak + "Steam" : g.store === Game.Heroic ? "from " + flatpak
-                                                                                                     + "Heroic" : g.store === Game.Epic ? "from Epic" : g.store
-                                                                                                     === Game.Itch
-                                                                                                     ? "from itch" :
-                                                                                                       "added by hand";
+                                                                                                     + "Heroic" : g.store
+                                                                                                     === Game.Epic
+                                                                                                     ? "from Epic" : g.store
+                                                                                                       === Game.Itch
+                                                                                                       ? "from itch" :
+                                                                                                         "added by hand";
         const engine = engineName(g);
         return (engine !== "" ? engine + " " + kind : kind.charAt(0).toUpperCase() + kind.slice(1)) + " " + where;
     }
@@ -556,8 +558,9 @@ Item {
                     Repeater {
                         model: view.showOtherMods ? GameStatus.allMods().filter(m => m.providesVr && m.type
                                                                                      === Mod.Launchable && (!m.gameSpecific
-                                                                                                             || m.targetsGame(
-                                                                                                                 view.game))) : []
+                                                                                                            || m.targetsGame(
+                                                                                                                view.game))) :
+                                                    []
 
                         Flow {
                             id: otherMod
@@ -575,6 +578,8 @@ Item {
                                     const r = otherMod.modelData.currentRelease;
                                     if (r && r.downloaded)
                                         otherMod.modelData.launchMod(view.game);
+                                    else if (otherMod.modelData.userManaged)
+                                        Nav.installCustomUevr();
                                     else
                                         Nav.notify("Download " + otherMod.modelData.name + " on the Mods page first",
                                                    "warn");
@@ -811,6 +816,28 @@ Item {
                     onClicked: view.cardMod.launchMod(view.game)
                 }
 
+                Flow {
+                    spacing: 8
+                    visible: view.cardMod.userManaged
+                    width: parent.width
+
+                    VButton {
+                        icon: "plus"
+                        small: true
+                        text: "Install custom UEVR..."
+
+                        onClicked: Nav.installCustomUevr()
+                    }
+
+                    VButton {
+                        icon: "folder"
+                        small: true
+                        text: "Open folder"
+
+                        onClicked: CustomUEVR.openCustomFolder()
+                    }
+                }
+
                 // Settings profiles: per-game UEVR settings shared as a zip, imported into this game's prefix
                 Column {
                     id: profileSection
@@ -884,17 +911,19 @@ Item {
                                 if (profileSection.suggestions.length > 0) {
                                     const tags = profileSection.suggestions[0].tags;
                                     return tags !== "" ? "No profile installed. The community catalog lists this game ("
-                                           + tags + ")." : "No profile installed. The community catalog has profiles for this game.";
+                                                         + tags + ")." :
+                                                         "No profile installed. The community catalog has profiles for this game.";
                                 }
-                                return profileSection.bundled ? "No profile installed. This version includes the Avowed profile." :
-                                                                "No profile installed. Pick a profile ZIP to import it for this game.";
+                                return profileSection.bundled
+                                        ? "No profile installed. This version includes the Avowed profile." :
+                                          "No profile installed. Pick a profile ZIP to import it for this game.";
                             }
                             if (profileSection.bundled)
                                 return "Profile installed (" + profileSection.profileName
-                                       + "). Reinstalling the included one replaces it.";
+                                        + "). Reinstalling the included one replaces it.";
                             if (profileSection.suggestions.length > 0)
                                 return "Profile installed (" + profileSection.profileName
-                                       + "). Installing one from the catalog replaces it.";
+                                        + "). Installing one from the catalog replaces it.";
                             return "Profile installed (" + profileSection.profileName + "). Importing another replaces it.";
                         }
                         width: parent.width
@@ -908,7 +937,8 @@ Item {
                             enabled: profileSection.profileHold === ""
                             icon: "plus"
                             small: true
-                            text: profileSection.profileName === "" ? "Install included profile" : "Reinstall included profile"
+                            text: profileSection.profileName === "" ? "Install included profile" :
+                                                                      "Reinstall included profile"
                             visible: profileSection.bundled
 
                             onClicked: {
@@ -961,7 +991,8 @@ Item {
                                 font.pixelSize: 13
                                 font.weight: Font.Bold
                                 text: suggestionRow.modelData.date !== "" ? suggestionRow.modelData.author + "  ·  "
-                                       + suggestionRow.modelData.date : suggestionRow.modelData.author
+                                                                            + suggestionRow.modelData.date :
+                                                                            suggestionRow.modelData.author
                                 width: parent.width
                                 wrapMode: Text.Wrap
                             }
@@ -981,11 +1012,12 @@ Item {
                                 spacing: 8
 
                                 VButton {
-                                    enabled: profileSection.profileHold === ""
-                                             && !profileSection.catalogBusy(suggestionRow.modelData.archive)
+                                    enabled: profileSection.profileHold === "" && !profileSection.catalogBusy(
+                                                 suggestionRow.modelData.archive)
                                     icon: "plus"
                                     small: true
-                                    text: profileSection.catalogBusy(suggestionRow.modelData.archive) ? "Downloading" : "Install"
+                                    text: profileSection.catalogBusy(suggestionRow.modelData.archive) ? "Downloading" :
+                                                                                                        "Install"
 
                                     onClicked: UevrProfileCatalog.downloadProfile(view.game, suggestionRow.modelData.archive)
                                 }
@@ -1003,6 +1035,10 @@ Item {
                     }
 
                     Connections {
+                        function onProfileDownloadFailed(message) {
+                            Nav.notify(message, "fail");
+                        }
+
                         function onProfileReady(game, archive, file, hasDll) {
                             if (game !== view.game) {
                                 UevrProfileCatalog.discardProfile(archive);
@@ -1019,10 +1055,6 @@ Item {
                             } else {
                                 use();
                             }
-                        }
-
-                        function onProfileDownloadFailed(message) {
-                            Nav.notify(message, "fail");
                         }
 
                         target: UevrProfileCatalog

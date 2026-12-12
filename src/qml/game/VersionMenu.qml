@@ -85,7 +85,8 @@ Item {
         elide: Text.ElideRight
         font.pixelSize: 12
         font.weight: Font.Bold
-        text: picker.shown ? picker.mod.releaseLabel(picker.shown) : "Looking for releases"
+        text: picker.shown ? picker.mod.releaseLabel(picker.shown) : (picker.mod.userManaged ? "None installed" :
+                                                                                               "Looking for releases")
     }
 
     Icon {
@@ -136,7 +137,7 @@ Item {
             readonly property real cap: Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 480) - 32)
             readonly property real footRoom: (picker.showSearch ? 56 : 0) + (releaseList.count === 0 ? 48 : 0) + (
                                                  picker.mod.hasNightlies ? 42 : 0) + (picker.mod.hasPrereleases ? 42 : 0) + (
-                                                 deleteButton.visible ? 40 : 0) + 16
+                                                 installCustomButton.visible ? 40 : 0) + (deleteButton.visible ? 40 : 0) + 16
 
             boundsBehavior: Flickable.StopAtBounds
             clip: true
@@ -409,7 +410,8 @@ Item {
                     font.pixelSize: 13
                     text: {
                         if (releases.totalCount === 0)
-                            return "Looking for releases. Check your connection if this doesn't change.";
+                            return picker.mod.userManaged ? "No custom UEVR builds installed yet." :
+                                                            "Looking for releases. Check your connection if this doesn't change.";
                         if (releases.filterText !== "")
                             return 'No versions match "' + releases.filterText + '".';
                         return "No versions to show with these options.";
@@ -422,7 +424,8 @@ Item {
                 Rectangle {
                     color: Theme.glassLine
                     height: 1
-                    visible: nightlyRow.visible || prereleaseRow.visible || deleteButton.visible
+                    visible: nightlyRow.visible || prereleaseRow.visible || installCustomButton.visible
+                             || deleteButton.visible
                     width: 324
                 }
 
@@ -481,6 +484,27 @@ Item {
                 }
 
                 VButton {
+                    id: installCustomButton
+
+                    icon: "plus"
+                    small: true
+                    text: "Install custom UEVR..."
+                    visible: picker.mod.userManaged
+                    width: Math.min(implicitWidth, 324)
+
+                    onClicked: {
+                        pop.close();
+                        Nav.installCustomUevr();
+                    }
+                }
+
+                Item {
+                    height: 4
+                    visible: installCustomButton.visible && deleteButton.visible
+                    width: 1
+                }
+
+                VButton {
                     id: deleteButton
 
                     ToolTip.delay: 500
@@ -496,9 +520,9 @@ Item {
                         const mod = picker.mod;
                         const release = picker.current;
                         pop.close();
-                        Nav.confirm("Delete " + mod.releaseTitle(release) + "?",
-                                    "This removes the downloaded files. You can download it again any time.", "Delete", ()
-                                    => mod.deleteRelease(release), true);
+                        Nav.confirm("Delete " + mod.releaseTitle(release) + "?", mod.userManaged ? "This removes Kaon's copy of this build. You can install it again from disk any time." :
+                                                                                                   "This removes the downloaded files. You can download it again any time.",
+                                    "Delete", () => mod.deleteRelease(release), true);
                     }
                 }
             }
@@ -557,6 +581,8 @@ Item {
                 nightlySwitch.forceActiveFocus();
             else if (prereleaseSwitch.visible)
                 prereleaseSwitch.forceActiveFocus();
+            else if (installCustomButton.visible)
+                installCustomButton.forceActiveFocus();
         })
         onVisibleChanged: Nav.popupShown(visible)
     }

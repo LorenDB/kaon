@@ -1,5 +1,7 @@
+import QtCore
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Dialogs
 
 import dev.lorendb.kaon
 
@@ -288,6 +290,160 @@ Item {
         }
     }
 
+    GlassDialog {
+        id: customUevrDialog
+
+        property string errorText: ""
+        property string lastSuggestedName: ""
+        readonly property bool valid: customUevrName.text.trim() !== "" && customUevrExe.text.trim() !== ""
+
+        function resetAndOpen() {
+            customUevrExe.text = "";
+            customUevrName.text = "";
+            lastSuggestedName = "";
+            errorText = "";
+            open();
+        }
+
+        function submit() {
+            if (!valid)
+                return;
+            const chosenName = customUevrName.text.trim();
+            const err = CustomUEVR.installCustomBuild(chosenName, customUevrExe.text.trim());
+            if (err !== "") {
+                errorText = err;
+                return;
+            }
+            close();
+            Nav.notify("Installed " + chosenName);
+        }
+
+        text: "Pick the injector executable from an extracted UEVR folder. Kaon copies that folder into its custom UEVR directory under the name you choose."
+        title: "Install custom UEVR"
+
+        buttons: [
+            VButton {
+                small: true
+                text: "Cancel"
+
+                onClicked: customUevrDialog.close()
+            },
+            VButton {
+                enabled: customUevrDialog.valid
+                small: true
+                solid: true
+                text: "Install"
+
+                onClicked: customUevrDialog.submit()
+            }
+        ]
+
+        Column {
+            spacing: 6
+            width: parent.width
+
+            VText {
+                font.pixelSize: 13
+                font.weight: Font.Bold
+                text: "Executable"
+            }
+
+            Row {
+                spacing: 8
+                width: parent.width
+
+                TextBox {
+                    id: customUevrExe
+
+                    placeholder: "/path/to/UEVRInjector.exe"
+                    width: parent.width - customUevrBrowse.width - 8
+
+                    Connections {
+                        function onAccepted() {
+                            customUevrDialog.submit();
+                        }
+
+                        function onTextEdited() {
+                            customUevrDialog.errorText = "";
+                        }
+
+                        target: customUevrExe.input
+                    }
+                }
+
+                VButton {
+                    id: customUevrBrowse
+
+                    icon: "folder"
+                    text: "Browse"
+
+                    onClicked: customUevrPicker.open()
+                }
+            }
+        }
+
+        Column {
+            spacing: 6
+            width: parent.width
+
+            VText {
+                font.pixelSize: 13
+                font.weight: Font.Bold
+                text: "Name"
+            }
+
+            TextBox {
+                id: customUevrName
+
+                placeholder: "e.g. Borderlands 4 UEVR"
+                width: parent.width
+
+                Connections {
+                    function onAccepted() {
+                        customUevrDialog.submit();
+                    }
+
+                    function onTextEdited() {
+                        customUevrDialog.errorText = "";
+                    }
+
+                    target: customUevrName.input
+                }
+            }
+        }
+
+        VText {
+            color: Theme.ledRed
+            font.pixelSize: 13
+            text: customUevrDialog.errorText
+            visible: customUevrDialog.errorText !== ""
+            width: parent.width
+            wrapMode: Text.Wrap
+        }
+    }
+
+    FileDialog {
+        id: customUevrPicker
+
+        currentFolder: StandardPaths.standardLocations(StandardPaths.HomeLocation)[0]
+        nameFilters:
+            ["UEVR executables (UEVRInjector.exe UEVRInjectorCLI.exe UEVR.exe UEVR-nightly.exe UEVRFrontend.exe UnrealVRInjector.exe *UEVR*.exe *uevr*.exe)",
+            "Windows executables (*.exe *.EXE)", "All files (*)"]
+        title: "Pick a UEVR executable"
+
+        onAccepted: {
+            const path = CustomUEVR.urlToLocalPath(selectedFile);
+            customUevrExe.text = path;
+            customUevrDialog.errorText = "";
+            const currentName = customUevrName.text.trim();
+            if (currentName === "" || currentName === customUevrDialog.lastSuggestedName) {
+                const suggested = CustomUEVR.suggestedName(path);
+                customUevrName.text = suggested;
+                customUevrDialog.lastSuggestedName = suggested;
+            }
+        }
+    }
+
     Connections {
         function onConfirmRequested(title, text, actionLabel, onConfirm, danger) {
             confirmDialog.title = title;
@@ -296,6 +452,10 @@ Item {
             confirmDialog.onConfirm = onConfirm;
             confirmDialog.danger = danger;
             confirmDialog.open();
+        }
+
+        function onInstallCustomUevrRequested() {
+            customUevrDialog.resetAndOpen();
         }
 
         target: Nav
@@ -356,6 +516,10 @@ Item {
             exeDialog.choice = 0;
             exeDialog.model = model;
             exeDialog.open();
+        }
+
+        function onInstallCustomUevrRequested() {
+            customUevrDialog.resetAndOpen();
         }
 
         target: GameStatus

@@ -71,6 +71,7 @@ QtObject {
     property string view: "library" // library | game | modConfig | mods | settings | addGame
 
     signal confirmRequested(string title, string text, string actionLabel, var onConfirm, bool danger)
+    signal installCustomUevrRequested
 
     function addGame() {
         addGameFrom = view === "settings" ? "settings" : "library";
@@ -132,6 +133,10 @@ QtObject {
             view = next;
             discardConfig = false;
         });
+    }
+
+    function installCustomUevr() {
+        installCustomUevrRequested();
     }
 
     function notify(text, kind) {

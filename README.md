@@ -11,6 +11,7 @@ Kaon collects basic anonymous usage information to inform development. You can d
 - Install any UEVR release, including nightly builds.
 - Install PureDark's UEVR AFW (Alternate Frame Warping). AFW requires DX12 and about 500 MB of extra VRAM.
 - Install joeyhodge's UEVR fork.
+- Install custom UEVR builds and community forks from disk, or drop extracted UEVR folders into Kaon's custom UEVR folder.
 - Install the .NET runtime in Proton for UEVR.
 - Install UUVR for Unity games, along with the BepInEx setup it requires. Only Mono games are supported for now.
 - Install Left 4 Dead 2, Portal, and Portal 2 VR mods.
