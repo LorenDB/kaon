@@ -1,5 +1,7 @@
 #include "ConfigText.h"
 
+#include <algorithm>
+
 #include <QLocale>
 #include <QRegularExpression>
 
@@ -503,15 +505,35 @@ namespace ConfigText
                 }
                 else if (document.syntax == Syntax::Ini)
                 {
-                    if (!field.parentPath.isEmpty() && document.sectionLines.contains(field.parentPath))
-                        at = endOfIniSection(lines, document.sectionLines.value(field.parentPath));
+                    if (!field.parentPath.isEmpty())
+                    {
+                        if (document.sectionLines.contains(field.parentPath))
+                            at = endOfIniSection(lines, document.sectionLines.value(field.parentPath));
+                        else
+                        {
+                            if (!plannedSections.contains(field.parentPath))
+                            {
+                                const auto sectionAt = static_cast<int>(lines.size());
+                                if (!lines.isEmpty() && !lines.constLast().trimmed().isEmpty())
+                                    inserts.append({sectionAt, QString{}});
+                                inserts.append({sectionAt, u'[' + field.parentPath + u']'});
+                                plannedSections.insert(field.parentPath, sectionAt);
+                            }
+                            at = plannedSections.value(field.parentPath);
+                        }
+                    }
                     else
+                    {
                         at = endOfFirstSection();
+                    }
                 }
                 inserts.append({at, formatted});
             }
         }
-        // Bottom-up, so an earlier insert does not shift a later index. Same index keeps the queued order.
+        // Sort ascending by target index (preserving queued order at equal indices), then apply bottom-up
+        // so earlier insertions never shift later target indices.
+        std::stable_sort(
+            inserts.begin(), inserts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
         for (int i = inserts.size() - 1; i >= 0; --i)
             lines.insert(inserts.at(i).first, inserts.at(i).second);
 
