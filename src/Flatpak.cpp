@@ -9,24 +9,69 @@ Q_LOGGING_CATEGORY(FlatpakLog, "flatpak")
 
 namespace
 {
-    void copyUpdated(const QString &source, const QString &dest)
+    bool copyUpdated(const QString &source, const QString &dest)
     {
         const QFileInfo src{source};
         if (src.isSymLink() || !src.isDir())
         {
             const QFileInfo existing{dest};
             if (existing.exists() && existing.size() == src.size() && existing.lastModified() >= src.lastModified())
-                return;
-            QFile::remove(dest);
+                return true;
+            if (existing.exists() && !QFile::remove(dest))
+            {
+                qCWarning(FlatpakLog) << "Could not replace" << dest;
+                return false;
+            }
             if (!QFile::copy(source, dest))
+            {
                 qCWarning(FlatpakLog) << "Could not stage" << source;
-            return;
+                return false;
+            }
+            return true;
         }
 
-        QDir{}.mkpath(dest);
+        if (!QDir{}.mkpath(dest))
+        {
+            qCWarning(FlatpakLog) << "Could not create" << dest;
+            return false;
+        }
         const auto entries = QDir{source}.entryInfoList(QDir::Files | QDir::Dirs | QDir::NoDotAndDotDot | QDir::Hidden);
         for (const auto &entry : entries)
-            copyUpdated(entry.absoluteFilePath(), dest + '/' + entry.fileName());
+            if (!copyUpdated(entry.absoluteFilePath(), dest + '/' + entry.fileName()))
+                return false;
+        return true;
+    }
+
+    bool isPathBoundary(char c)
+    {
+        return c == '\0' || c == '/' || c == ':' || c == '\'' || c == '"' || c == ' ' || c == '\t';
+    }
+
+    bool isPathStartBoundary(char c)
+    {
+        return c == '\0' || c == '=' || c == ':' || c == '\'' || c == '"' || c == ' ' || c == '\t';
+    }
+
+    bool blobContainsPath(const QByteArray &blob, QByteArray needle)
+    {
+        while (needle.size() > 1 && needle.endsWith('/'))
+            needle.chop(1);
+        if (needle.isEmpty())
+            return false;
+
+        for (qsizetype from = 0;;)
+        {
+            const auto at = blob.indexOf(needle, from);
+            if (at < 0)
+                break;
+            const auto after = at + needle.size();
+            const bool startOk = at == 0 || isPathStartBoundary(blob.at(at - 1));
+            const bool endOk = after == blob.size() || isPathBoundary(blob.at(after));
+            if (startOk && endOk)
+                return true;
+            from = at + 1;
+        }
+        return false;
     }
 } // namespace
 
@@ -69,8 +114,8 @@ QStringList Flatpak::prefixNeedles(const QString &appId, const QString &sandboxP
 
 QString Flatpak::stageTree(const QString &appId, const QString &sourceDir)
 {
-    const QFileInfo source{sourceDir};
-    if (appId.isEmpty() || !source.isDir())
+    const QFileInfo source{QDir::cleanPath(sourceDir)};
+    if (appId.isEmpty() || !source.isDir() || source.fileName().isEmpty())
         return {};
 
     const auto relative = source.dir().dirName() + '/' + source.fileName();
@@ -81,7 +126,8 @@ QString Flatpak::stageTree(const QString &appId, const QString &sourceDir)
         return {};
     }
 
-    copyUpdated(source.absoluteFilePath(), hostDest);
+    if (!copyUpdated(source.absoluteFilePath(), hostDest))
+        return {};
     // --persist=. mounts ~/.var/app/<id> as $HOME, so this host directory is
     // $HOME/.local/share/kaon/staged/... inside the sandbox.
     return QDir::homePath() + "/.local/share/kaon/staged/"_L1 + relative;
@@ -122,23 +168,23 @@ qint64 Flatpak::findGamePid(const QStringList &needles)
         if (cmdlineFile.open(QIODevice::ReadOnly))
             cmdline = cmdlineFile.readAll();
 
-        // The launcher UI can mention a prefix in its own files. Only a wine process
-        // (or pressure-vessel wrapping one) shares the game's wineserver.
-        const bool wineProcess = environ.contains("WINEPREFIX=") || cmdline.contains("wineserver") ||
-                                 cmdline.contains("wine64") || cmdline.contains("wine-preloader") ||
-                                 cmdline.contains("pressure-vessel") || cmdline.contains("pv-adverb");
+        // The launcher UI can mention a prefix in its own files, and pressure-vessel starts
+        // before wineserver is ready. Wait for a wine process or a process with WINEPREFIX set.
+        const bool isWineBinary =
+            cmdline.contains("wineserver") || cmdline.contains("wine64") || cmdline.contains("wine-preloader");
+        const bool wineProcess = isWineBinary || environ.contains("WINEPREFIX=");
         if (!wineProcess)
             continue;
 
         int score = 0;
-        const auto blob = environ + cmdline;
+        const auto blob = environ + '\0' + cmdline;
         for (const auto &needle : useful)
-            if (blob.contains(needle.toUtf8()))
+            if (blobContainsPath(blob, needle.toUtf8()))
                 score += 2;
         if (score == 0)
             continue;
-        if (cmdline.contains("wineserver") || cmdline.contains("wine-preloader") || cmdline.contains("wine64"))
-            score += 3;
+        if (isWineBinary)
+            score += 10;
         if (score > bestScore || (score == bestScore && pid > best))
         {
             bestScore = score;

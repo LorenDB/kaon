@@ -81,7 +81,10 @@ namespace
         UInt64 = 0x07,
         SectionEnd = 0x08,
         Int64 = 0x0A,
+        AlternateEnd = 0x0B,
     };
+
+    constexpr size_t MaxSectionDepth = 64;
 
     template<typename T>
     T readLe(const uint8_t *ptr)
@@ -189,7 +192,7 @@ QList<AppInfoVDF::SectionData> AppInfoVDF::parseBinaryVdf(
     while (cur < end)
     {
         const auto op = static_cast<TokenOp>(*cur++);
-        if (op == TokenOp::SectionEnd)
+        if (op == TokenOp::SectionEnd || op == TokenOp::AlternateEnd)
         {
             if (!stack.empty())
             {
@@ -226,6 +229,11 @@ QList<AppInfoVDF::SectionData> AppInfoVDF::parseBinaryVdf(
         switch (op)
         {
         case TokenOp::SectionBegin:
+            if (stack.size() >= MaxSectionDepth)
+            {
+                qCWarning(VDFLog) << "VDF section nesting exceeded limit (" << MaxSectionDepth << ")";
+                return finished;
+            }
             if (!stack.empty())
                 stack.push_back({stack.back().name + '.'_L1 + name, {}});
             else
@@ -336,6 +344,24 @@ AppInfoVDF::AppInfoVDF(const QString &path)
     {
         m_isSharded = true;
         m_fileVersion = Version42;
+        const auto entries = QDir{m_appInfoPath}.entryInfoList({"appinfo_*.vdf"_L1}, QDir::Files);
+        for (const auto &entry : entries)
+        {
+            QFile f{entry.absoluteFilePath()};
+            if (!f.open(QIODevice::ReadOnly))
+                continue;
+            const auto header = f.read(16);
+            if (header.size() < 16)
+                continue;
+            const auto *bytes = reinterpret_cast<const uint8_t *>(header.constData());
+            const uint32_t magic = readLe<uint32_t>(bytes);
+            const uint32_t count = readLe<uint32_t>(bytes + 12);
+            if ((magic >> 8) == AppInfoMagicPrefix && (magic & 0xFFu) == Version42 && count > 0)
+            {
+                m_shardCount = count;
+                break;
+            }
+        }
         return;
     }
 
