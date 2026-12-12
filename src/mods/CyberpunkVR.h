@@ -55,7 +55,6 @@ private:
     ~CyberpunkVR() = default;
 
     void finishInstall(const QPointer<Game> &guard,
-                       const Game *busyKey,
                        int store,
                        const QString &settingsId,
                        const QString &gameName,

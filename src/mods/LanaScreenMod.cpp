@@ -469,12 +469,10 @@ void LanaScreenMod::installModImpl(Game *game, const Game::LaunchOption &exe)
     const auto pluginFolder = pluginFolderName();
 
     const QPointer<Game> guard{game};
-    const Game *busyKey = game;
     setBusyForGame(game, true);
 
     (void)QtConcurrent::run([this,
                              guard,
-                             busyKey,
                              archive,
                              installDir,
                              store,
@@ -484,13 +482,12 @@ void LanaScreenMod::installModImpl(Game *game, const Game::LaunchOption &exe)
                              releaseName,
                              pluginDll,
                              pluginFolder] {
-        const auto done = [this, guard, busyKey, store, settingsId, gameName, releaseId, releaseName, installDir](
+        const auto done = [this, guard, store, settingsId, gameName, releaseId, releaseName, installDir](
                               bool ok, const QString &error, const QStringList &installedFiles) {
             QMetaObject::invokeMethod(
                 this,
                 [this,
                  guard,
-                 busyKey,
                  store,
                  settingsId,
                  gameName,
@@ -501,7 +498,6 @@ void LanaScreenMod::installModImpl(Game *game, const Game::LaunchOption &exe)
                  error,
                  installedFiles] {
                     finishInstall(guard,
-                                  busyKey,
                                   store,
                                   settingsId,
                                   gameName,
@@ -547,7 +543,6 @@ void LanaScreenMod::installModImpl(Game *game, const Game::LaunchOption &exe)
 }
 
 void LanaScreenMod::finishInstall(const QPointer<Game> &guard,
-                                  const Game *busyKey,
                                   int store,
                                   const QString &settingsId,
                                   const QString &gameName,
@@ -558,7 +553,7 @@ void LanaScreenMod::finishInstall(const QPointer<Game> &guard,
                                   const QString &error,
                                   const QStringList &installedFiles)
 {
-    setBusyForGame(busyKey, false);
+    setBusyForGame(store, settingsId, false);
     if (!ok)
     {
         fail(error);

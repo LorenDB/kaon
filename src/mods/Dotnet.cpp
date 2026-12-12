@@ -82,9 +82,12 @@ bool Dotnet::isInstalledForGame(const Game *game) const
     if (!game || !game->hasValidWine())
         return false;
     const auto basepath = dotnetDir(game);
-    return QFileInfo::exists(basepath + "/dotnet.exe"_L1) && QFileInfo::exists(basepath + "/host/fxr/6.0.36"_L1) &&
-           QFileInfo::exists(basepath + "/shared/Microsoft.NETCore.App/6.0.36"_L1) &&
-           QFileInfo::exists(basepath + "/shared/Microsoft.WindowsDesktop.App/6.0.36"_L1);
+    const auto has60 = [](const QString &dir) {
+        return !QDir{dir}.entryList({"6.0.*"_L1}, QDir::Dirs | QDir::NoDotAndDotDot).isEmpty();
+    };
+    return QFileInfo::exists(basepath + "/dotnet.exe"_L1) && has60(basepath + "/host/fxr"_L1) &&
+           has60(basepath + "/shared/Microsoft.NETCore.App"_L1) &&
+           has60(basepath + "/shared/Microsoft.WindowsDesktop.App"_L1);
 }
 
 bool Dotnet::hasDotnetCached() const
@@ -141,10 +144,10 @@ void Dotnet::deleteRelease(ModRelease *release)
 {
     if (!release->downloaded())
         return;
-    if (QFile{m_runtimeZip}.remove() && QFile{m_desktopZip}.remove())
-        release->setDownloaded(false);
-    else
-        release->setDownloaded(hasDotnetCached());
+    // Remove both archives unconditionally so a missing or locked first file does not leave the second behind.
+    QFile::remove(m_runtimeZip);
+    QFile::remove(m_desktopZip);
+    release->setDownloaded(hasDotnetCached());
 }
 
 void Dotnet::uninstallMod(Game *game)

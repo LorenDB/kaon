@@ -284,18 +284,16 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
     const auto priorFiles = snapshot.value("installedFiles"_L1).toStringList();
 
     const QPointer<Game> guard{game};
-    const Game *busyKey = game;
     setBusyForGame(game, true);
 
     (void)QtConcurrent::run(
-        [this, guard, busyKey, archive, installDir, priorFiles, store, settingsId, gameName, releaseId, releaseName] {
-            const auto done = [this, guard, busyKey, store, settingsId, gameName, releaseId, releaseName](
+        [this, guard, archive, installDir, priorFiles, store, settingsId, gameName, releaseId, releaseName] {
+            const auto done = [this, guard, store, settingsId, gameName, releaseId, releaseName](
                                   bool ok, const QString &error, const QStringList &installedFiles) {
                 QMetaObject::invokeMethod(
                     this,
-                    [this, guard, busyKey, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles] {
-                        finishInstall(
-                            guard, busyKey, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles);
+                    [this, guard, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles] {
+                        finishInstall(guard, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles);
                     },
                     Qt::QueuedConnection);
             };
@@ -359,7 +357,6 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
 }
 
 void CyberpunkVR::finishInstall(const QPointer<Game> &guard,
-                                const Game *busyKey,
                                 int store,
                                 const QString &settingsId,
                                 const QString &gameName,
@@ -369,8 +366,7 @@ void CyberpunkVR::finishInstall(const QPointer<Game> &guard,
                                 const QString &error,
                                 const QStringList &installedFiles)
 {
-    // The key is only hashed, never dereferenced, so clearing it after a rescan deleted the Game is safe.
-    setBusyForGame(busyKey, false);
+    setBusyForGame(store, settingsId, false);
     if (!ok)
     {
         fail(error);

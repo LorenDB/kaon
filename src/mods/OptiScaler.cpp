@@ -368,12 +368,10 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
         if (!file.isEmpty())
             priorBackedUp << QFileInfo{file}.absoluteFilePath();
     const QPointer<Game> guard{game};
-    const Game *busyKey = game;
     setBusyForGame(game, true);
 
     (void)QtConcurrent::run([this,
                              guard,
-                             busyKey,
                              exe,
                              archive,
                              dir,
@@ -390,13 +388,12 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
                              releaseId,
                              releaseName] {
         const auto done =
-            [this, guard, busyKey, store, gameId, settingsId, gameName, releaseId, releaseName, exe, dllDest, iniDest](
+            [this, guard, store, gameId, settingsId, gameName, releaseId, releaseName, exe, dllDest, iniDest](
                 bool ok, const QString &error, const QStringList &written, const QStringList &backedUp, bool createdIni) {
                 QMetaObject::invokeMethod(
                     this,
                     [this,
                      guard,
-                     busyKey,
                      store,
                      gameId,
                      settingsId,
@@ -412,7 +409,6 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
                      backedUp,
                      createdIni] {
                         finishInstall(guard,
-                                      busyKey,
                                       store,
                                       gameId,
                                       settingsId,
@@ -531,7 +527,6 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
 }
 
 void OptiScaler::finishInstall(const QPointer<Game> &guard,
-                               const Game *busyKey,
                                int store,
                                const QString &gameId,
                                const QString &settingsId,
@@ -548,8 +543,7 @@ void OptiScaler::finishInstall(const QPointer<Game> &guard,
                                bool createdIni)
 {
     Q_UNUSED(exe);
-    // The key is only ever hashed, never dereferenced, so clearing it after a rescan deleted the Game is safe.
-    setBusyForGame(busyKey, false);
+    setBusyForGame(store, settingsId, false);
     if (!ok)
     {
         fail(error);

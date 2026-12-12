@@ -27,7 +27,7 @@ void GitHubMod::downloadRelease(ModRelease *release)
         return;
 
     const auto releaseId = release->id();
-    for (const auto asset : release->assets())
+    for (const auto &asset : release->assets())
     {
         if (asset.url.isEmpty())
             continue;

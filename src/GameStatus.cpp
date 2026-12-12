@@ -616,8 +616,11 @@ QVariantMap GameStatus::vrEnvironmentStep(Game *game) const
         "launch it from Steam, then inject from Kaon."_L1.arg(protonWine ? "Proton's Wine"_L1 : "system Wine"_L1,
                                                               protonPrefix ? "Proton"_L1 : "Wine"_L1);
     auto step = makeStep("vrEnv"_L1, "May not see VR"_L1, detail, "warn"_L1);
-    step["action"_L1] = "launchSteamVR"_L1;
-    step["actionLabel"_L1] = "Start SteamVR"_L1;
+    if (Steam::instance()->hasSteamVR())
+    {
+        step["action"_L1] = "launchSteamVR"_L1;
+        step["actionLabel"_L1] = "Start SteamVR"_L1;
+    }
     return step;
 }
 

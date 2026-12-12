@@ -94,8 +94,16 @@ bool UnrealVrPlugins::restore(const Game *game)
         {
             const auto renamed = Game::resolveWindowsPath(dir, plugin + disabledSuffix);
             const auto folder = renamed.chopped(disabledSuffix.size());
-            if (QFileInfo{renamed}.isDir() && !QFileInfo::exists(folder))
-                ok = rename(renamed, folder) && ok;
+            if (QFileInfo{renamed}.isDir())
+            {
+                if (!QFileInfo::exists(folder))
+                    ok = rename(renamed, folder) && ok;
+                else if (!QDir{renamed}.removeRecursively())
+                {
+                    qCWarning(VrPluginsLog) << "Could not remove stale" << renamed;
+                    ok = false;
+                }
+            }
         }
     }
     return ok;

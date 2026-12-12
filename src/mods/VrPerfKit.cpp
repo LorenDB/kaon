@@ -34,14 +34,17 @@ namespace
         return options;
     }
 
-    // Copy onto a staging name first so a failure leaves the game's current file in place.
+    // Copy onto a staging name and keep the previous file aside until the rename succeeds, so a failure restores it.
     bool replaceFile(const QString &from, const QString &to)
     {
         const auto staging = to + ".kaon-new"_L1;
+        const auto previous = to + ".kaon-old"_L1;
         QFile::remove(staging);
+        QFile::remove(previous);
         if (!QFile::copy(from, staging))
             return false;
-        if (QFileInfo::exists(to) && !QFile::remove(to))
+        const bool hadOriginal = QFileInfo::exists(to);
+        if (hadOriginal && !QFile::rename(to, previous))
         {
             QFile::remove(staging);
             return false;
@@ -49,8 +52,12 @@ namespace
         if (!QFile::rename(staging, to))
         {
             QFile::remove(staging);
+            if (hadOriginal)
+                QFile::rename(previous, to);
             return false;
         }
+        if (hadOriginal)
+            QFile::remove(previous);
         return true;
     }
 } // namespace

@@ -64,7 +64,6 @@ private:
     // Completion of installModImpl back on the UI thread: records the files the worker laid down (or reports why it
     // couldn't) and clears the busy flag the switch shows as "Installing".
     void finishInstall(const QPointer<Game> &guard,
-                       const Game *busyKey,
                        int store,
                        const QString &gameId,
                        const QString &settingsId,

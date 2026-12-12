@@ -282,6 +282,7 @@ public:
     // Set while something asynchronous, like an installer running in Wine, is working on this mod for a game.
     Q_INVOKABLE bool isBusyForGame(const Game *game) const;
     void setBusyForGame(const Game *game, bool busy);
+    void setBusyForGame(int store, const QString &settingsId, bool busy);
 
     Q_INVOKABLE QString missingDependencies(const Game *game) const;
 
@@ -372,9 +373,12 @@ protected:
     qint64 m_lastCurrentReleaseId = 0;
 
 private:
+    static QString busyKey(const Game *game);
+    static QString busyKey(int store, const QString &settingsId);
+
     virtual QList<ModRelease *> releases() const = 0;
     ModRelease *m_currentRelease{nullptr};
-    QSet<const Game *> m_busyGames;
+    QSet<QString> m_busyGames;
 };
 
 class ModReleaseFilter : public QSortFilterProxyModel
@@ -399,7 +403,6 @@ public:
     bool showPrereleases() const { return m_showPrereleases; }
     QString filterText() const { return m_filterText; }
     int totalCount() const;
-    Q_INVOKABLE int indexFromRelease(ModRelease *release) const;
 
     void setMod(Mod *mod);
     void setShowNightlies(bool state);

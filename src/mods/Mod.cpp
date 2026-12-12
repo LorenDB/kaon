@@ -141,19 +141,37 @@ bool Mod::hasPrereleases() const
     return std::any_of(list.cbegin(), list.cend(), [](const auto r) { return r->prerelease(); });
 }
 
+QString Mod::busyKey(const Game *game)
+{
+    return game ? busyKey(static_cast<int>(game->store()), game->settingsId()) : QString{};
+}
+
+QString Mod::busyKey(int store, const QString &settingsId)
+{
+    return QString::number(store) + '/'_L1 + settingsId;
+}
+
 bool Mod::isBusyForGame(const Game *game) const
 {
-    return m_busyGames.contains(game);
+    return game && m_busyGames.contains(busyKey(game));
 }
 
 void Mod::setBusyForGame(const Game *game, bool busy)
 {
-    if (busy == m_busyGames.contains(game))
+    if (!game)
+        return;
+    setBusyForGame(static_cast<int>(game->store()), game->settingsId(), busy);
+}
+
+void Mod::setBusyForGame(int store, const QString &settingsId, bool busy)
+{
+    const auto key = busyKey(store, settingsId);
+    if (busy == m_busyGames.contains(key))
         return;
     if (busy)
-        m_busyGames.insert(game);
+        m_busyGames.insert(key);
     else
-        m_busyGames.remove(game);
+        m_busyGames.remove(key);
     emit busyChanged();
 }
 
@@ -240,14 +258,17 @@ QString Mod::releaseLabel(const ModRelease *release) const
 
 int Mod::rowCount(const QModelIndex &parent) const
 {
+    if (parent.isValid())
+        return 0;
     return releases().count();
 }
 
 QVariant Mod::data(const QModelIndex &index, int role) const
 {
-    if (!index.isValid() || index.row() < 0 || index.row() >= releases().size())
+    const auto list = releases();
+    if (!index.isValid() || index.row() < 0 || index.row() >= list.size())
         return {};
-    const auto &item = releases().at(index.row());
+    const auto *item = list.at(index.row());
     switch (role)
     {
     case Roles::Id:
@@ -358,29 +379,11 @@ bool Mod::fitsAnotherBuild(const Game *game) const
 }
 
 ModReleaseFilter::ModReleaseFilter(QObject *parent)
+    : QSortFilterProxyModel{parent}
 {
     setSortRole(Mod::Roles::Timestamp);
     setDynamicSortFilter(true);
     sort(0);
-}
-
-int ModReleaseFilter::indexFromRelease(ModRelease *release) const
-{
-    if (!release)
-        return -1;
-
-    for (int i = 0; i < sourceModel()->rowCount(); ++i)
-    {
-        auto sourceIndex = sourceModel()->index(i, 0);
-        if (sourceModel()->data(sourceIndex, Mod::Roles::Id).toLongLong() == release->id())
-        {
-            QModelIndex proxyIndex = mapFromSource(sourceIndex);
-            if (proxyIndex.isValid())
-                return proxyIndex.row();
-        }
-    }
-
-    return -1;
 }
 
 void ModReleaseFilter::setMod(Mod *mod)
