@@ -241,6 +241,7 @@ Flickable {
                 text: "Check for updates now"
 
                 onClicked: {
+                    ghToken.commitToken();
                     UpdateChecker.checkUpdates(true);
                     Nav.notify("Checking for a new Kaon version");
                 }
@@ -272,16 +273,41 @@ Flickable {
         TextBox {
             id: ghToken
 
+            function commitToken() {
+                ghTokenSaveTimer.stop();
+                const trimmed = ghToken.text.trim();
+                if (GitHub.token !== trimmed)
+                    GitHub.token = trimmed;
+                if (ghToken.text !== GitHub.token)
+                    ghToken.text = GitHub.token;
+            }
+
             conceal: true
             placeholder: "ghp_… or github_pat_…"
             width: view.colW
 
             Component.onCompleted: text = GitHub.token
+            Component.onDestruction: commitToken()
+            onVisibleChanged: {
+                if (!visible)
+                    commitToken();
+            }
+
+            Timer {
+                id: ghTokenSaveTimer
+
+                interval: 500
+
+                onTriggered: ghToken.commitToken()
+            }
 
             Connections {
                 function onEditingFinished() {
-                    GitHub.token = ghToken.text.trim();
-                    ghToken.text = GitHub.token;
+                    ghToken.commitToken();
+                }
+
+                function onTextEdited() {
+                    ghTokenSaveTimer.restart();
                 }
 
                 target: ghToken.input
