@@ -117,6 +117,7 @@ private:
 
     void updateScanning();
     void scheduleGamesChanged();
+    void flushGamesChanged();
     void saveFilters() const;
     void applyDefaultFilters();
 
@@ -124,6 +125,7 @@ private:
     QList<Store *> m_stores;
     bool m_scanning = false;
     bool m_gamesChangedPending = false;
+    bool m_announceLauncher = false;
     int m_filterRevision = 0;
     int m_libraryRevision = 0;
 

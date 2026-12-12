@@ -1,7 +1,9 @@
 #include "GamesFilterModel.h"
 
+#include <utility>
+
+#include <QMetaObject>
 #include <QSettings>
-#include <QTimer>
 
 #include "Aptabase.h"
 #include "GameStatus.h"
@@ -65,12 +67,22 @@ void GamesFilterModel::scheduleGamesChanged()
     if (m_gamesChangedPending)
         return;
 
-    // Coalesce the burst into one notification. A rescan's replaced games are deleted later than this runs.
+    // Coalesce the burst into one notification. QueuedConnection posts a QMetaCallEvent ahead of any subsequent
+    // deleteLater() from a rescan, so QML swaps to the replacement games before the old objects are destroyed.
     m_gamesChangedPending = true;
-    QTimer::singleShot(0, this, [this] {
-        m_gamesChangedPending = false;
-        emit gamesChanged();
-    });
+    QMetaObject::invokeMethod(this, &GamesFilterModel::flushGamesChanged, Qt::QueuedConnection);
+}
+
+void GamesFilterModel::flushGamesChanged()
+{
+    if (!m_gamesChangedPending)
+        return;
+
+    m_gamesChangedPending = false;
+    const auto announce = std::exchange(m_announceLauncher, false);
+    emit gamesChanged();
+    if (announce)
+        Launcher::instance()->announceGame();
 }
 
 GamesFilterModel *GamesFilterModel::instance()
@@ -101,11 +113,25 @@ void GamesFilterModel::registerStore(Store *store)
 
 void GamesFilterModel::updateScanning()
 {
-    auto scanning = false;
-    for (const auto *store : std::as_const(m_stores))
-        scanning = scanning || store->scanning();
+    const auto anyScanning = [this] {
+        auto scanning = false;
+        for (const auto *store : std::as_const(m_stores))
+            scanning = scanning || store->scanning();
+        return scanning;
+    };
+
+    auto scanning = anyScanning();
     if (scanning == m_scanning)
         return;
+    // Flush a pending gamesChanged before clearing scanning so LibraryView doesn't build the grid on
+    // scanningChanged and immediately clear rowsKey and rebuild again on the next tick.
+    if (!scanning && m_gamesChangedPending)
+    {
+        flushGamesChanged();
+        scanning = anyScanning();
+        if (scanning == m_scanning)
+            return;
+    }
     m_scanning = scanning;
     emit scanningChanged();
 }
@@ -255,7 +281,13 @@ bool GamesFilterModel::retargetBeforeReset(const QList<Game *> &previous, const 
 
 void GamesFilterModel::retargetAfterReset(bool announce)
 {
-    if (announce)
+    if (!announce)
+        return;
+    // Wait until the coalesced gamesChanged has let Nav swap to the replacement Game, so Launcher.game and
+    // Nav.game don't briefly disagree while a launch is in progress.
+    if (m_gamesChangedPending)
+        m_announceLauncher = true;
+    else
         Launcher::instance()->announceGame();
 }
 
