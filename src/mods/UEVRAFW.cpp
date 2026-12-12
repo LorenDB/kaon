@@ -47,13 +47,23 @@ namespace
         if (stems.isEmpty())
             return paths;
 
+        const auto isSystemUser = [](const QString &name) {
+            return name.compare("Public"_L1, Qt::CaseInsensitive) == 0 ||
+                   name.compare("Default"_L1, Qt::CaseInsensitive) == 0 ||
+                   name.compare("Default User"_L1, Qt::CaseInsensitive) == 0 ||
+                   name.compare("All Users"_L1, Qt::CaseInsensitive) == 0;
+        };
+
         const QDir users{QDir{game->winePrefix()}.filePath("drive_c/users"_L1)};
-        // Prefer steamuser, then every other profile that already has UnrealVRMod.
+        // Prefer steamuser, then the current Linux user, then other non-system user profiles.
         QStringList names;
         if (users.exists("steamuser"_L1))
             names << "steamuser"_L1;
+        if (const auto hostUser = qEnvironmentVariable("USER");
+            !hostUser.isEmpty() && !isSystemUser(hostUser) && users.exists(hostUser) && !names.contains(hostUser))
+            names << hostUser;
         for (const auto &entry : users.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
-            if (!names.contains(entry))
+            if (!isSystemUser(entry) && !names.contains(entry))
                 names << entry;
         if (names.isEmpty())
             names << "steamuser"_L1;

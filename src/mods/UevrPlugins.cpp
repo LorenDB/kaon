@@ -22,8 +22,17 @@ namespace
     }
 
     // The Roaming folder UEVR's SHGetSpecialFolderPath(CSIDL_APPDATA) resolves to in this prefix.
+    bool isSystemWindowsUser(const QString &name)
+    {
+        return name.compare("Public"_L1, Qt::CaseInsensitive) == 0 ||
+               name.compare("Default"_L1, Qt::CaseInsensitive) == 0 ||
+               name.compare("Default User"_L1, Qt::CaseInsensitive) == 0 ||
+               name.compare("All Users"_L1, Qt::CaseInsensitive) == 0;
+    }
+
     // Proton prefixes keep it under drive_c/users/steamuser; other Wine setups under whoever owns the
-    // prefix. Prefers an existing folder so an install lands where UEVR already looks.
+    // prefix. Prefers an existing folder so an install lands where UEVR already looks, skipping shared
+    // Windows system profiles like Public or Default.
     QString findRoaming(const QString &users)
     {
         if (users.isEmpty())
@@ -38,8 +47,14 @@ namespace
         if (QFileInfo{roamingFor("steamuser"_L1)}.isDir())
             return QDir::cleanPath(roamingFor("steamuser"_L1));
 
+        if (const auto hostUser = qEnvironmentVariable("USER");
+            !hostUser.isEmpty() && !isSystemWindowsUser(hostUser) && QFileInfo{roamingFor(hostUser)}.isDir())
+            return QDir::cleanPath(roamingFor(hostUser));
+
         for (const auto &user : usersQ.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
         {
+            if (isSystemWindowsUser(user))
+                continue;
             const auto roaming = roamingFor(user);
             if (QFileInfo{roaming}.isDir())
                 return QDir::cleanPath(roaming);
@@ -48,7 +63,7 @@ namespace
     }
 
     // Where to create the Roaming folder when UEVR has never run here yet: the existing user folder,
-    // preferring steamuser, so the first install doesn't scatter an extra user.
+    // preferring steamuser then $USER and skipping Public/Default, so the first install doesn't scatter an extra user.
     QString freshRoaming(const QString &users)
     {
         if (users.isEmpty())
@@ -58,9 +73,15 @@ namespace
         if (QFileInfo{usersQ.filePath("steamuser"_L1)}.isDir())
             return QDir::cleanPath(usersQ.filePath("steamuser/AppData/Roaming"_L1));
 
-        const auto names = usersQ.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
-        if (!names.isEmpty())
-            return QDir::cleanPath(usersQ.filePath(names.constFirst() + "/AppData/Roaming"_L1));
+        if (const auto hostUser = qEnvironmentVariable("USER");
+            !hostUser.isEmpty() && !isSystemWindowsUser(hostUser) && QFileInfo{usersQ.filePath(hostUser)}.isDir())
+            return QDir::cleanPath(usersQ.filePath(hostUser + "/AppData/Roaming"_L1));
+
+        for (const auto &name : usersQ.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+        {
+            if (!isSystemWindowsUser(name))
+                return QDir::cleanPath(usersQ.filePath(name + "/AppData/Roaming"_L1));
+        }
         return QDir::cleanPath(usersQ.filePath("steamuser/AppData/Roaming"_L1));
     }
 
