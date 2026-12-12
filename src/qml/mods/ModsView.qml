@@ -14,6 +14,8 @@ Flickable {
 
     // settingsGroup of the mod whose line is open, or empty
     property string openMod: ""
+    property int popupEpoch: 0
+    readonly property bool shown: parent !== null && parent.visible
     readonly property var sections: {
         const all = GameStatus.allMods();
         const universal = all.filter(mod => mod.providesVr && !mod.gameSpecific && !mod.optional);
@@ -138,6 +140,8 @@ Flickable {
         if (saved.supportOpen)
             view.setFolded("prerequisites", false);
     }
+    onShownChanged: if (!shown)
+                        popupEpoch += 1
 
     Settings {
         id: saved
@@ -460,6 +464,7 @@ Flickable {
                                                 anchors.rightMargin: 10
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 mod: row.modelData
+                                                popupEpoch: view.popupEpoch
                                             }
 
                                             Icon {

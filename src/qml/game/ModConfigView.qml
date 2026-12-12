@@ -26,6 +26,7 @@ Item {
         id: flick
 
         // How much of the top the way back covers, for whatever scrolls a focused field into view
+        readonly property real pinnedBottom: saveBar.dirty ? saveBar.height + 16 : 0
         readonly property real pinnedTop: 60
 
         anchors.fill: parent

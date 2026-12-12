@@ -9,6 +9,7 @@ import dev.lorendb.kaon
 ApplicationWindow {
     id: root
 
+    property bool allowClose: false
     // A game with a mod installed into it starts in VR however it is launched, so there is no flat launch to offer.
     // Without a mod there is only one way to start the game, and the notch button is it.
     readonly property bool canPlayFlat: inGame && game.canLaunch && (group === "ready" || group === "setup") &&
@@ -134,6 +135,19 @@ ApplicationWindow {
     // Tab can land on something that is scrolled out of sight
     onActiveFocusItemChanged: if (activeFocusItem && activeFocusItem.activeFocusOnTab)
                                   pads.ensureVisible(activeFocusItem)
+    onClosing: close => {
+        if (allowClose || Nav.view !== "modConfig")
+            return;
+        const doc = ModConfigs.document;
+        if (!doc || !doc.dirty)
+            return;
+        close.accepted = false;
+        Nav.confirm("Quit without saving?", "Your changes to " + doc.title + " settings haven't been saved yet.",
+                    "Quit", () => {
+                        root.allowClose = true;
+                        root.close();
+                    }, true);
+    }
 
     Settings {
         property alias windowHeight: root.height
@@ -149,8 +163,13 @@ ApplicationWindow {
     }
 
     Connections {
+        function onGameChanged() {
+            gameMenu.close();
+        }
+
         function onViewChanged() {
             root.retainPage();
+            gameMenu.close();
         }
 
         target: Nav
@@ -581,12 +600,15 @@ ApplicationWindow {
     }
 
     Shortcut {
-        enabled: !Nav.capturingKeys
+        enabled: !root.popupOpen && !Nav.capturingKeys
         sequences: [StandardKey.Find]
 
         onActivated: {
             Nav.view = "library";
-            search.forceActiveFocus();
+            Qt.callLater(() => {
+                if (Nav.view === "library")
+                    search.forceActiveFocus();
+            });
         }
     }
 
@@ -679,10 +701,11 @@ ApplicationWindow {
 
             Led {
                 anchors.verticalCenter: parent.verticalCenter
-                blinking: root.downloading || ((Launcher.phase === Launcher.Countdown || Launcher.phase
-                                                === Launcher.WaitingForGame) && Launcher.game !== root.game)
+                blinking: root.downloading || (Nav.notice === "" && (Launcher.phase === Launcher.Countdown
+                                                                     || Launcher.phase === Launcher.WaitingForGame)
+                                               && Launcher.game !== null && Launcher.game !== root.game)
                 color: {
-                    if (root.downloading || Launcher.phase !== Launcher.Idle)
+                    if (root.downloading)
                         return Theme.ledGreen;
                     if (Nav.notice !== "") {
                         if (Nav.noticeKind === "fail")
@@ -691,6 +714,9 @@ ApplicationWindow {
                             return Theme.ledAmber;
                         return Theme.ledGreen;
                     }
+                    if (Launcher.game && Launcher.game !== root.game && (Launcher.phase === Launcher.WaitingForGame
+                                                                         || Launcher.phase === Launcher.Countdown))
+                        return Theme.ledGreen;
                     return Theme.ledOff;
                 }
                 size: 8

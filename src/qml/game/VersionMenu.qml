@@ -24,15 +24,25 @@ Item {
     function hideNightlies() {
         releases.showNightlies = false;
         // The current release may have been a nightly that's now hidden
-        if (current && current.nightly && releases.rowCount() > 0)
-            mod.setCurrentRelease(releases.data(releases.index(0, 0), Qt.UserRole + 1));
+        if (current && current.nightly)
+            selectFirstUnfiltered();
     }
 
     function hidePrereleases() {
         releases.showPrereleases = false;
         // The current release may have been a prerelease that's now hidden
-        if (current && current.prerelease && releases.rowCount() > 0)
+        if (current && current.prerelease)
+            selectFirstUnfiltered();
+    }
+
+    function selectFirstUnfiltered() {
+        const prev = releases.filterText;
+        if (prev !== "")
+            releases.filterText = "";
+        if (releases.rowCount() > 0)
             mod.setCurrentRelease(releases.data(releases.index(0, 0), Qt.UserRole + 1));
+        if (prev !== "")
+            releases.filterText = prev;
     }
 
     ToolTip.delay: 500
@@ -48,6 +58,8 @@ Item {
                               pop.open()
     Keys.onSpacePressed: if (!picker.locked)
                              pop.open()
+    onLockedChanged: if (locked)
+                         pop.close()
     onPopupEpochChanged: pop.close()
 
     ModReleaseFilter {

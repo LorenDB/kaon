@@ -163,6 +163,12 @@ Column {
             return "num" + (key - Qt.Key_0);
         if (key >= Qt.Key_0 && key <= Qt.Key_9)
             return String.fromCharCode(key);
+        if (event.modifiers & Qt.ShiftModifier) {
+            const shiftedDigits = ")!@#$%^&*(";
+            const digit = key >= 0x20 && key <= 0x7e ? shiftedDigits.indexOf(String.fromCharCode(key)) : -1;
+            if (digit >= 0)
+                return String(digit);
+        }
         const named = {};
         named[Qt.Key_Escape] = "esc";
         named[Qt.Key_Tab] = "tab";
@@ -207,9 +213,8 @@ Column {
 
     spacing: 6
 
-    Component.onDestruction: if (listening)
-                                 Nav.capturingKeys = false
-    onListeningChanged: Nav.capturingKeys = listening
+    Component.onDestruction: Nav.setKeyCapture(grab, false)
+    onListeningChanged: Nav.setKeyCapture(grab, listening)
 
     Instantiator {
         model: grab.listening ? grab.fKeys : []
@@ -300,7 +305,7 @@ Column {
         VText {
             anchors.left: parent.left
             anchors.leftMargin: 14
-            anchors.right: clearMouse.left
+            anchors.right: clearButton.left
             anchors.rightMargin: 6
             anchors.verticalCenter: parent.verticalCenter
             color: (grab.listening ? grab.preview.length === 0 : grab.tokens().length === 0) ? Theme.glassFaint :
@@ -311,25 +316,43 @@ Column {
             text: grab.showText()
         }
 
-        MouseArea {
-            id: clearMouse
+        Item {
+            id: clearButton
 
+            activeFocusOnTab: visible
             anchors.right: parent.right
             anchors.rightMargin: 4
             anchors.verticalCenter: parent.verticalCenter
-            cursorShape: Qt.PointingHandCursor
             height: 30
-            hoverEnabled: true
             visible: !grab.listening && grab.tokens().length > 0
             width: visible ? clearText.implicitWidth + 16 : 0
 
-            onClicked: grab.edited("")
+            Keys.onReturnPressed: grab.edited("")
+            Keys.onSpacePressed: grab.edited("")
+
+            Rectangle {
+                anchors.fill: parent
+                border.color: clearButton.activeFocus ? Theme.ledBlue : "transparent"
+                border.width: 2
+                color: "transparent"
+                radius: 10
+            }
+
+            MouseArea {
+                id: clearMouse
+
+                anchors.fill: parent
+                cursorShape: Qt.PointingHandCursor
+                hoverEnabled: true
+
+                onClicked: grab.edited("")
+            }
 
             VText {
                 id: clearText
 
                 anchors.centerIn: parent
-                color: clearMouse.containsMouse ? Theme.glassText : Theme.glassMuted
+                color: clearMouse.containsMouse || clearButton.activeFocus ? Theme.glassText : Theme.glassMuted
                 font.pixelSize: 13
                 font.weight: Font.Bold
                 text: "Clear"
@@ -338,7 +361,7 @@ Column {
 
         MouseArea {
             anchors.fill: parent
-            anchors.rightMargin: clearMouse.width
+            anchors.rightMargin: clearButton.width
             cursorShape: Qt.PointingHandCursor
             hoverEnabled: true
 

@@ -39,10 +39,20 @@ Item {
         const current = focusedControl();
         // B cancels a key combination that is being recorded before it leaves the page.
         if (Nav.capturingKeys) {
-            if (current && current.cancelCapture)
+            if (Nav.keyCapturer && Nav.keyCapturer.cancelCapture)
+                Nav.keyCapturer.cancelCapture();
+            else if (current && current.cancelCapture)
                 current.cancelCapture();
             else
-                Nav.capturingKeys = false;
+                Nav.keyCapturer = null;
+            return;
+        }
+        if (current && isText(current)) {
+            if (current === searchField && current.text !== "") {
+                searchField.clearSearch();
+                return;
+            }
+            host.contentItem.forceActiveFocus();
             return;
         }
         const pops = openPopups();
@@ -54,15 +64,6 @@ Item {
                 }
             }
             pops[pops.length - 1].close();
-            return;
-        }
-
-        if (current && isText(current)) {
-            if (current === searchField && current.text !== "") {
-                searchField.clearSearch();
-                return;
-            }
-            host.contentItem.forceActiveFocus();
             return;
         }
 
@@ -114,7 +115,8 @@ Item {
                 const top = pos.y;
                 const bottom = top + item.height;
                 const flickBottom = parentItem.mapToItem(host.contentItem, 0, parentItem.height).y;
-                const marginBottom = flickBottom > host.height - Theme.bottomStrap ? Theme.notchClearance + 52 : 12;
+                const marginBottom = (flickBottom > host.height - Theme.bottomStrap ? Theme.notchClearance + 52 : 12)
+                                     + (parentItem.pinnedBottom ?? 0);
                 // A page with its way back pinned over the top says how much that covers
                 const marginTop = (parentItem.pinnedTop ?? 0) + 12;
                 let y = parentItem.contentY;
@@ -179,10 +181,13 @@ Item {
     }
 
     function focusSearch() {
-        if (topModal() || !searchField)
+        if (Nav.capturingKeys || topModal() || openPopups().length || !searchField)
             return;
         Nav.view = "library";
-        Qt.callLater(() => searchField.forceActiveFocus());
+        Qt.callLater(() => {
+            if (Nav.view === "library")
+                searchField.forceActiveFocus();
+        });
     }
 
     function focusedControl() {
@@ -217,12 +222,13 @@ Item {
     }
 
     function mainFlickable() {
+        const modal = topModal();
         let best = null;
         let bestArea = 0;
-        const stack = [host.contentItem];
+        const stack = [modal ? modal.contentItem : host.contentItem];
         while (stack.length) {
             const item = stack.pop();
-            if (!item || item.visible === false)
+            if (!item || item.visible === false || item.opacity === 0 || item.enabled === false)
                 continue;
             if (item.flickableDirection !== undefined && item.contentHeight > item.height + 2 && item.width > 200) {
                 const area = item.width * item.height;
@@ -358,7 +364,9 @@ Item {
     }
 
     function primary() {
-        if (topModal()) {
+        if (Nav.capturingKeys)
+            return;
+        if (topModal() || openPopups().length) {
             activate();
             return;
         }
@@ -408,6 +416,8 @@ Item {
             if (current && isAncestor(pops[i].contentItem, current))
                 return pops[i].contentItem;
         }
+        if (pops.length)
+            return pops[pops.length - 1].contentItem;
         return host.contentItem;
     }
 
@@ -469,7 +479,7 @@ Item {
     }
 
     function switchTab(direction) {
-        if (topModal() || openPopups().length)
+        if (Nav.capturingKeys || topModal() || openPopups().length)
             return;
         const tabs = ["library", "mods", "settings"];
         let view = Nav.view === "game" || Nav.view === "modConfig" ? "library" : Nav.view === "addGame" ? Nav.addGameFrom :

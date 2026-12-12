@@ -13,7 +13,8 @@ QtObject {
     // Pages that are a step into another page, and so have a way back
     readonly property bool canGoBack: view === "game" || view === "addGame" || view === "modConfig"
     // A hotkey field is recording a key combination, so shortcuts must leave the keys alone.
-    property bool capturingKeys: false
+    readonly property bool capturingKeys: keyCapturer !== null
+    property Item keyCapturer: null
     // Set while a navigation is allowed to drop unsaved mod settings, such as the game disappearing.
     property bool discardConfig: false
     property Game game: null
@@ -163,6 +164,13 @@ QtObject {
     // Every menu and dialog reports its visible property here as it changes
     function popupShown(shown) {
         openPopups = Math.max(0, openPopups + (shown ? 1 : -1));
+    }
+
+    function setKeyCapture(item, active) {
+        if (active)
+            keyCapturer = item;
+        else if (keyCapturer === item)
+            keyCapturer = null;
     }
 
     onViewChanged: guardConfigLeave()

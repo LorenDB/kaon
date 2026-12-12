@@ -125,6 +125,9 @@ Column {
     spacing: 8
     width: parent.width
 
+    onValueChanged: if (folded === "" && !dragging)
+                        editingCustom = false
+
     Flow {
         spacing: 8
         width: parent.width
@@ -247,6 +250,10 @@ Column {
                         hoverEnabled: true
                         preventStealing: true
 
+                        onCanceled: {
+                            eyes.dragIndex = -1;
+                            pill.x = Qt.binding(() => index * eyes.stride);
+                        }
                         onPressed: {
                             origin = pill.x;
                             eyes.dragIndex = index;
