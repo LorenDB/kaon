@@ -71,6 +71,9 @@ public:
         x86,
         x64,
         UnknownArch,
+        // 64-bit Arm: aarch64 ELF builds, and Windows Arm64 PE builds that an arm64 Wine runs natively. The Steam Frame
+        // runs these without emulation. Kaon's mods hook x86 and x64 code, so none of them installs for one.
+        Arm64,
     };
     Q_ENUM(Architecture)
 

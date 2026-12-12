@@ -352,7 +352,9 @@ QMap<int, Game::LaunchOption> Mod::acceptableInstallCandidates(const Game *game)
         return {};
     auto copy = game->executables();
     copy.removeIf([this](const std::pair<int, Game::LaunchOption> &exe) {
-        return !supportsPlatform(exe.second.platform) || !QFileInfo::exists(exe.second.executable);
+        // Every mod here hooks x86 or x64 code. A game that also ships an Arm64 build keeps its x64 one on offer.
+        return !supportsPlatform(exe.second.platform) || exe.second.arch == Game::Architecture::Arm64 ||
+               !QFileInfo::exists(exe.second.executable);
     });
     return copy;
 }

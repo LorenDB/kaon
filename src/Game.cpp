@@ -930,10 +930,11 @@ void Game::detectArchitectures()
                 case 0x8664:
                     exe.arch = Architecture::x64;
                     break;
-                // In case we need to start dealing with Arm games:
-                // case 0xAA64:
-                //     // ARM64
-                //     break;
+                // ARM64 and ARM64X. An ARM64EC build says 0x8664 here, which is right: it loads x64 DLLs.
+                case 0xAA64:
+                    exe.arch = Architecture::Arm64;
+                    break;
+                // 32-bit Arm, which nothing Kaon installs supports:
                 // case 0x01C0:
                 // case 0x01C4:
                 //     // ARM
@@ -965,10 +966,10 @@ void Game::detectArchitectures()
                 case 62: // EM_X86_64
                     exe.arch = Architecture::x64;
                     break;
-                // If Deckard is what they say it is...
-                // case 183: // EM_AARCH64
-                //     // ARM64 (AARCH64)
-                //     break;
+                case 183: // EM_AARCH64, e.g. a linuxarm64 build for the Steam Frame
+                    exe.arch = Architecture::Arm64;
+                    break;
+                // 32-bit Arm, which nothing Kaon installs supports:
                 // case 40: // EM_ARM
                 //     // ARM
                 //     break;

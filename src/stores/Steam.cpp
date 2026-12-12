@@ -861,6 +861,8 @@ public:
                                 lo.arch = Architecture::x86;
                             else if (arch == "64"_L1)
                                 lo.arch = Architecture::x64;
+                            else if (arch == "arm64"_L1 || arch == "aarch64"_L1)
+                                lo.arch = Architecture::Arm64;
                         }
                     }
                     if (hasExecutable)

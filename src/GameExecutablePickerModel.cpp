@@ -22,9 +22,10 @@ GameExecutablePickerModel::GameExecutablePickerModel(Mod *mod,
         if (path.startsWith("../"_L1))
             path = exe.executable;
 
-        const auto bits = exe.arch == Game::Architecture::x64 ? "64-bit "_L1 :
-                          exe.arch == Game::Architecture::x86 ? "32-bit "_L1 :
-                                                                ""_L1;
+        const auto bits = exe.arch == Game::Architecture::x64   ? "64-bit "_L1 :
+                          exe.arch == Game::Architecture::x86   ? "32-bit "_L1 :
+                          exe.arch == Game::Architecture::Arm64 ? "ARM64 "_L1 :
+                                                                  ""_L1;
         const auto platform = exe.platform == Game::Platform::Windows ? "Windows"_L1 :
                               exe.platform == Game::Platform::Linux   ? "Linux"_L1 :
                                                                         "macOS"_L1;
