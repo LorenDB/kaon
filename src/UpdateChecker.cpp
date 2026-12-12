@@ -2,8 +2,10 @@
 
 #include <QCoreApplication>
 #include <QJsonArray>
+#include <QJsonObject>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QTimer>
 #include <QVersionNumber>
 
 #include "DownloadManager.h"
@@ -17,8 +19,9 @@ UpdateChecker::UpdateChecker(QObject *parent)
     m_enabled = settings.value("enabled"_L1, true).toBool();
     m_ignore = settings.value("ignore"_L1).toString();
 
+    // Defer until after QML loads so a fresh local cache doesn't emit updateAvailable before Dialogs connects.
     if (m_enabled)
-        checkUpdates();
+        QTimer::singleShot(0, this, [this] { checkUpdates(); });
 
     connect(GitHub::instance(), &GitHub::tokenChanged, this, [this] { checkUpdates(false); });
     connect(GitHub::instance(), &GitHub::rateLimitLifted, this, [this] { checkUpdates(false); });
@@ -78,19 +81,32 @@ void UpdateChecker::checkUpdates(bool announce)
             }
             const auto releases = saved.array();
             const auto currentVersion = QVersionNumber::fromString(qApp->applicationVersion());
-            for (const auto &release : releases)
+            QVersionNumber bestVersion;
+            QString bestUrl;
+            for (const auto &releaseVal : releases)
             {
-                const auto versionStr = release["tag_name"_L1].toString();
-                const auto version = QVersionNumber::fromString(versionStr.right(versionStr.size() - 1));
-                if (version > currentVersion)
+                const auto release = releaseVal.toObject();
+                if (release["draft"_L1].toBool() || release["prerelease"_L1].toBool())
+                    continue;
+                auto versionStr = release["tag_name"_L1].toString().trimmed();
+                if (versionStr.startsWith('v'_L1, Qt::CaseInsensitive))
+                    versionStr = versionStr.mid(1);
+                const auto version = QVersionNumber::fromString(versionStr);
+                if (version.isNull() || version <= currentVersion)
+                    continue;
+                // Skipping a version only silences the check Kaon makes by itself
+                if (!announce && !m_ignore.isEmpty() && version <= QVersionNumber::fromString(m_ignore))
+                    continue;
+                if (bestVersion.isNull() || version > bestVersion)
                 {
-                    // Skipping a version only silences the check Kaon makes by itself
-                    if (!announce && !m_ignore.isEmpty() && version <= QVersionNumber::fromString(m_ignore))
-                        continue;
-
-                    emit updateAvailable(version.toString(), release["html_url"_L1].toString());
-                    return;
+                    bestVersion = version;
+                    bestUrl = release["html_url"_L1].toString();
                 }
+            }
+            if (!bestVersion.isNull())
+            {
+                emit updateAvailable(bestVersion.toString(), bestUrl);
+                return;
             }
             if (announce)
                 emit upToDate();
