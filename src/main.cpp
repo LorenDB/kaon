@@ -27,6 +27,8 @@
 #include "Heroic.h"
 #include "Itch.h"
 #include "L4D2VR.h"
+#include "Lana2VR.h"
+#include "LanaVR.h"
 #include "OpenXrCas.h"
 #include "OptiScaler.h"
 #include "Portal1VR.h"
@@ -146,6 +148,8 @@ int main(int argc, char *argv[])
     GitHub::instance();
     Itch::instance();
     L4D2VR::instance();
+    Lana2VR::instance();
+    LanaVR::instance();
     OpenXrCas::instance();
     OptiScaler::instance();
     Portal1VR::instance();

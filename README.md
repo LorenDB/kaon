@@ -14,6 +14,8 @@ Kaon collects basic anonymous usage information to inform development. You can d
 - Install the .NET runtime in Proton for UEVR.
 - Install UUVR for Unity games, along with the BepInEx setup it requires. Only Mono games are supported for now.
 - Install Left 4 Dead 2, Portal, and Portal 2 VR mods.
+- Install LanaVR for Planet of Lana. It plays the game on a giant 3D screen and includes the BepInEx build it needs.
+- Install Lana-II-VR for Planet of Lana II. Same giant-screen setup, for the Steam version of the sequel.
 - Install letmein-vr's Avowed VR conversion, including the custom UEVR build its releases require. Offered only for Avowed.
 - Install dariulone's Cyberpunk VR Port (0.2.5+ self-contained builds) for Cyberpunk 2077, with the `WINEDLLOVERRIDES`
   launch option its loader requires.

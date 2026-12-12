@@ -125,6 +125,12 @@ qt_add_qml_module(kaon
         mods/GitHubMod.h
         mods/L4D2VR.cpp
         mods/L4D2VR.h
+        mods/Lana2VR.cpp
+        mods/Lana2VR.h
+        mods/LanaScreenMod.cpp
+        mods/LanaScreenMod.h
+        mods/LanaVR.cpp
+        mods/LanaVR.h
         mods/Mod.cpp
         mods/Mod.h
         mods/ModsFilterModel.cpp
