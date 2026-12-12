@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMutex>
 #include <QQmlEngine>
 
 #include "Store.h"
@@ -29,8 +30,8 @@ private:
 
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
-    void writeConfig();
 
     QString m_defaultWine;
     QString m_defaultPrefix;
+    QMutex m_configMutex;
 };
