@@ -2,7 +2,6 @@ import QtCore
 import QtQuick
 import QtQuick.Controls.Basic
 import QtQuick.Dialogs
-import QtQuick.Effects
 
 import dev.lorendb.kaon
 
@@ -196,7 +195,7 @@ Item {
             // Smooth multi-stop fade into the black visor glass.
             Rectangle {
                 anchors.bottom: parent.bottom
-                height: parent.height * 0.72
+                height: parent.height * 0.75
                 width: parent.width
 
                 gradient: Gradient {
@@ -206,13 +205,18 @@ Item {
                     }
 
                     GradientStop {
-                        color: "#4a050608"
-                        position: 0.4
+                        color: "#28050608"
+                        position: 0.3
                     }
 
                     GradientStop {
-                        color: "#c4050608"
-                        position: 0.76
+                        color: "#88050608"
+                        position: 0.58
+                    }
+
+                    GradientStop {
+                        color: "#dc050608"
+                        position: 0.82
                     }
 
                     GradientStop {
@@ -252,74 +256,6 @@ Item {
                         }
                     }
                 }
-            }
-        }
-
-        // Soft color spill straddling the bottom of the hero, smoothly masked to zero at both top and bottom.
-        Item {
-            clip: true
-            enabled: false
-            height: 220
-            visible: heroArt.status === Image.Ready
-            width: view.width
-            y: view.heroH - 70
-
-            Image {
-                id: ambientSource
-
-                anchors.fill: parent
-                asynchronous: true
-                fillMode: Image.PreserveAspectCrop
-                layer.enabled: true
-                source: view.game ? view.game.heroImage : ""
-                sourceSize.width: 120
-                verticalAlignment: Image.AlignBottom
-                visible: false
-            }
-
-            Rectangle {
-                id: ambientMask
-
-                anchors.fill: parent
-                layer.enabled: true
-                visible: false
-
-                gradient: Gradient {
-                    GradientStop {
-                        color: "#00ffffff"
-                        position: 0
-                    }
-
-                    GradientStop {
-                        color: "#ffffffff"
-                        position: 0.32
-                    }
-
-                    GradientStop {
-                        color: "#55ffffff"
-                        position: 0.65
-                    }
-
-                    GradientStop {
-                        color: "#00ffffff"
-                        position: 1
-                    }
-                }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                autoPaddingEnabled: false
-                blur: 1.0
-                blurEnabled: true
-                blurMax: 64
-                maskEnabled: true
-                maskSource: ambientMask
-                maskSpreadAtMin: 1.0
-                maskThresholdMin: 0.0
-                opacity: 0.15
-                saturation: 0.15
-                source: ambientSource
             }
         }
 

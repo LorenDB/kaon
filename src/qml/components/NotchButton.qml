@@ -238,7 +238,6 @@ Item {
 
         Icon {
             anchors.centerIn: parent
-            anchors.horizontalCenterOffset: name === "play" ? 2 : 0
             color: Theme.glassText
             name: nb.phase === "running" ? "check" : nb.icon
             size: name === "play" ? 22 : 20
