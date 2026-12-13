@@ -33,12 +33,15 @@ QtObject {
     // Bundled Nunito. Its ellipsis (U+2026) is on the baseline, so Text.ElideRight sits on the line.
     readonly property string font: regular.name
     readonly property color glass: "#050608"
+    readonly property color glassEdgeShadow: "#a6000000"
     readonly property color glassFaint: "#666d7a"
+    readonly property color glassHairline: "#14ffffff"
     readonly property color glassHover: "#16191f"
     readonly property color glassLine: "#2c3039"
     readonly property color glassMuted: "#9aa1ae"
     readonly property color glassPanel: "#121419"
     readonly property color glassRaised: "#1d2027"
+    readonly property color glassRimTop: "#22ffffff"
     readonly property color glassText: "#f3f5f8"
     readonly property color ink: dark ? "#e8eaee" : "#15171b"
     readonly property color inkMuted: dark ? "#9aa1ac" : "#555c67"
@@ -50,10 +53,10 @@ QtObject {
     readonly property FontLoader medium: FontLoader {
         source: "fonts/Nunito-Medium.ttf"
     }
-    readonly property int notchHalfWidth: 58
-    readonly property int notchHeight: 36
     // How much of the visor the nose cut eats. Main animates this toward 0 when the notch button is hidden.
     property real notchClearance: notchHeight
+    readonly property int notchHalfWidth: 58
+    readonly property int notchHeight: 36
     readonly property int pad: 20
     readonly property SystemPalette palette: SystemPalette {
     }
@@ -71,18 +74,26 @@ QtObject {
         category: "appearance"
     }
     readonly property color shell: dark ? "#25272c" : "#e1e4e8"
+    readonly property color shellBottom: dark ? "#1e2025" : "#d5dae1"
     readonly property color shellDeep: dark ? "#30333a" : "#d2d6dc"
+    readonly property color shellHighlight: dark ? "#1affffff" : "#99ffffff"
     readonly property color shellLine: dark ? "#40444c" : "#bcc2cb"
+    readonly property color shellShadow: dark ? "#66000000" : "#22000000"
+    readonly property color shellTop: dark ? "#2d3038" : "#ebedf1"
     readonly property int side: 8
     readonly property bool systemDark: scheme === 2 || (scheme === 0 && palette.window.hslLightness < 0.5)
     readonly property int topStrap: 54
-
-    function led(group) {
-        return group === "ready" ? ledGreen : group === "setup" ? ledAmber : group === "native" ? ledBlue : ledOff;
-    }
+    readonly property color visorRimBottom: dark ? "#2bffffff" : "#b8ffffff"
+    readonly property color visorRimMid: dark ? "#0cffffff" : "#22000000"
+    readonly property color visorRimTop: dark ? "#b0000000" : "#4d000000"
+    readonly property color visorSheen: "#0ab8ffd8"
 
     function escapeHtml(text) {
         return String(text).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function led(group) {
+        return group === "ready" ? ledGreen : group === "setup" ? ledAmber : group === "native" ? ledBlue : ledOff;
     }
 
     // Mod info strings use Markdown links. Text only honours linkColor for StyledText, so convert them.

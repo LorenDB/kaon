@@ -1,6 +1,7 @@
 import QtCore
 import QtQuick
 import QtQuick.Controls.Basic
+import QtQuick.Shapes
 
 import dev.lorendb.kaon
 
@@ -138,8 +139,8 @@ ApplicationWindow {
         if (!doc || !doc.dirty)
             return;
         close.accepted = false;
-        Nav.confirm("Quit without saving?", "Your changes to " + doc.title + " settings haven't been saved yet.",
-                    "Quit", () => {
+        Nav.confirm("Quit without saving?", "Your changes to " + doc.title + " settings haven't been saved yet.", "Quit", ()
+                    => {
                         root.allowClose = true;
                         root.close();
                     }, true);
@@ -271,6 +272,83 @@ ApplicationWindow {
                     anchors.fill: parent
                     focus: parent.active
                     sourceComponent: modConfigC
+                }
+            }
+        }
+
+        // Faint diagonal optical coating sheen across the visor glass, echoing kaon.svg.
+        Shape {
+            anchors.fill: parent
+            enabled: false
+            preferredRendererType: Shape.CurveRenderer
+            z: 2
+
+            ShapePath {
+                strokeColor: "transparent"
+
+                fillGradient: LinearGradient {
+                    x1: 0
+                    x2: visor.width * 0.55
+                    y1: 0
+                    y2: visor.height * 0.55
+
+                    GradientStop {
+                        color: Theme.visorSheen
+                        position: 0
+                    }
+
+                    GradientStop {
+                        color: "#00b8ffd8"
+                        position: 1
+                    }
+                }
+
+                PathSvg {
+                    path: `M 0 0 H ${visor.width} V ${visor.height} H 0 Z`
+                }
+            }
+        }
+
+        // The shell's upper lip casts a soft shadow into the recessed visor glass.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            enabled: false
+            height: 16
+            z: 2
+
+            gradient: Gradient {
+                GradientStop {
+                    color: "#8a000000"
+                    position: 0
+                }
+
+                GradientStop {
+                    color: "#00000000"
+                    position: 1
+                }
+            }
+        }
+
+        // Soft bottom vignette so scrolled content tucks cleanly behind the lower bezel.
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.left: parent.left
+            anchors.right: parent.right
+            enabled: false
+            height: 14
+            z: 2
+
+            gradient: Gradient {
+                GradientStop {
+                    color: "#00000000"
+                    position: 0
+                }
+
+                GradientStop {
+                    color: "#73000000"
+                    position: 1
                 }
             }
         }
@@ -728,9 +806,9 @@ ApplicationWindow {
 
             Led {
                 anchors.verticalCenter: parent.verticalCenter
-                blinking: root.downloading || (Nav.notice === "" && (Launcher.phase === Launcher.Countdown
-                                                                     || Launcher.phase === Launcher.WaitingForGame)
-                                               && Launcher.game !== null && Launcher.game !== root.game)
+                blinking: root.downloading || (Nav.notice === "" && (Launcher.phase === Launcher.Countdown || Launcher.phase
+                                                                     === Launcher.WaitingForGame) && Launcher.game !== null
+                                               && Launcher.game !== root.game)
                 color: {
                     if (root.downloading)
                         return Theme.ledGreen;
@@ -741,8 +819,8 @@ ApplicationWindow {
                             return Theme.ledAmber;
                         return Theme.ledGreen;
                     }
-                    if (Launcher.game && Launcher.game !== root.game && (Launcher.phase === Launcher.WaitingForGame
-                                                                         || Launcher.phase === Launcher.Countdown))
+                    if (Launcher.game && Launcher.game !== root.game && (Launcher.phase === Launcher.WaitingForGame || Launcher.phase
+                                                                         === Launcher.Countdown))
                         return Theme.ledGreen;
                     return Theme.ledOff;
                 }
@@ -750,8 +828,9 @@ ApplicationWindow {
             }
 
             VText {
-                readonly property real extras: (progressText.visible ? progressText.width + 10 : 0)
-                                               + (queueButton.visible ? queueButton.width + 10 : 0)
+                readonly property real extras: (progressText.visible ? progressText.width + 10 : 0) + (queueButton.visible
+                                                                                                       ? queueButton.width
+                                                                                                         + 10 : 0)
 
                 anchors.verticalCenter: parent.verticalCenter
                 color: Theme.inkMuted
@@ -871,13 +950,15 @@ ApplicationWindow {
                                                        } : null, root.game !== null && root.game.store === Game.Custom ? {
                                                                                                                              "icon": "sliders",
                                                                                                                              "text": "Edit game",
-                                                                                                                             "run": () => Nav.editGame(root.game)
-                                                                                                                         } : null,
-                        root.game !== null && root.game.store === Game.Custom ? {
-                                                                                    "icon": "trash",
-                                                                                    "text": "Remove from Kaon",
-                                                                                    "run": root.removeGame
-                                                                                } : null]
+                                                                                                                             "run": ()
+                                                                                                                                    => Nav.editGame(
+                                                                                                                                           root.game)
+                                                                                                                         } : null, root.game
+                        !== null && root.game.store === Game.Custom ? {
+                                                                          "icon": "trash",
+                                                                          "text": "Remove from Kaon",
+                                                                          "run": root.removeGame
+                                                                      } : null]
                     x: more.width - width
                     y: -height - 10
                 }
