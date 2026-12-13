@@ -313,6 +313,13 @@ public:
 
     Q_INVOKABLE virtual bool isInstalledForGame(const Game *game) const = 0;
     Q_INVOKABLE bool dependenciesSatisfied(const Game *game) const;
+    // For a game on an engine this mod covers that it still can't go into: why, in a sentence for the player. Empty when
+    // there is nothing more to say than that no mod fits.
+    virtual QString unsupportedReason(const Game *game) const
+    {
+        Q_UNUSED(game)
+        return {};
+    }
     // True when this mod was written for this game, even if it can't be installed yet. Engine-wide mods return false.
     // The mods page uses it to hide a mod when that game isn't in the library.
     Q_INVOKABLE virtual bool targetsGame(const Game *game) const

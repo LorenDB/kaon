@@ -764,6 +764,14 @@ QString GameStatus::unsupportedReason(Game *game, int) const
             Game::platformNames(missing).join(" or "_L1),
             game->name(),
             QLocale{}.createSeparatedList(Game::platformNames(game->platforms())));
+    // A mod that covers the engine may know exactly why this game is out of its reach
+    for (const auto mod : ModsFilterModel::allMods())
+    {
+        if (!mod->providesVr() || !mod->supportsEngine(game->engine()))
+            continue;
+        if (const auto reason = mod->unsupportedReason(game); !reason.isEmpty())
+            return reason;
+    }
     const auto engine = engineName(game->engine());
     return "No Kaon mod supports %1 yet. You can still play it normally."_L1.arg(
         engine.isEmpty() ? "this game's engine"_L1 : "%1 games like this one"_L1.arg(engine));

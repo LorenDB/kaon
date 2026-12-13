@@ -116,6 +116,8 @@ public:
     QString description() const final { return "VR mod for IL2CPP games made with Unity 2019 and older."_L1; }
     QString info() const final;
     const QLoggingCategory &logger() const final;
+    // An IL2CPP game from Unity 2020 or later, which no UUVR build covers
+    QString unsupportedReason(const Game *game) const final;
 
 protected:
     QString assetName() const final { return "uuvr-il2cpp-legacy.zip"_L1; }

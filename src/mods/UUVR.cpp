@@ -1,5 +1,7 @@
 #include "UUVR.h"
 
+#include <algorithm>
+
 #include <QFileInfo>
 #include <QLoggingCategory>
 
@@ -209,6 +211,25 @@ QString UUVRIl2Cpp::info() const
 {
     return "Uses OpenVR only, so start SteamVR before the game. Runs on BepInEx (IL2CPP), which Kaon installs with it. "
            "Press F5 in the game for its settings."_L1;
+}
+
+QString UUVRIl2Cpp::unsupportedReason(const Game *game) const
+{
+    if (!game || game->engine() != Game::Engine::Unity)
+        return {};
+    const auto version = game->engineVersion();
+    if (version.isNull() || supportsUnity(version))
+        return {};
+    const auto &exes = game->executables();
+    if (std::none_of(exes.cbegin(), exes.cend(), [game](const auto &exe) {
+            return QFileInfo::exists(exe.executable) && BepinexBuild::isIl2Cpp(game, exe);
+        }))
+        return {};
+    // Rai Pal stops at the same place:
+    // https://github.com/Raicuparta/rai-pal-db/blob/main/scripts/mod-db/bepinex/mods/uuvr.ts
+    return "%1 is an IL2CPP game made with Unity %2. UUVR's only IL2CPP build uses the VR support Unity took out in "
+           "2020, and there is no UUVR build for newer IL2CPP games yet. You can still play it normally."_L1.arg(
+               game->name(), version.toString());
 }
 
 bool UUVRIl2Cpp::supportsUnity(const QVersionNumber &version) const
