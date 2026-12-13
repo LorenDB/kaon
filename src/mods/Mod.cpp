@@ -1,6 +1,7 @@
 #include "Mod.h"
 
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QFileInfo>
 #include <QJSEngine>
@@ -631,6 +632,26 @@ void Mod::autoLaunch(Game *game)
     if (supportsProfiles())
         UevrProfiles::switchConfigTo(game, settingsGroup());
     autoLaunchImpl(game);
+}
+
+QString Mod::exportProfile(Game *game, const QUrl &destination)
+{
+    if (!game || !supportsProfiles())
+        return "%1 has no profiles to export."_L1.arg(displayName());
+    // The folder may hold another build's settings. The export is of this one's, as it would launch.
+    UevrProfiles::switchConfigTo(game, settingsGroup());
+    return UevrProfiles::exportProfile(game, destination.isLocalFile() ? destination.toLocalFile() : destination.toString());
+}
+
+QString Mod::profileBackupFolder(Game *game) const
+{
+    return supportsProfiles() ? UevrProfiles::backupFolder(game) : QString{};
+}
+
+bool Mod::openProfileBackups(Game *game) const
+{
+    const auto folder = profileBackupFolder(game);
+    return !folder.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
 void Mod::installMod(Game *game)

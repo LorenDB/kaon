@@ -24,17 +24,29 @@ namespace UevrProfiles
     // Name of the profile folder holding a config.txt, e.g. "Stray". Empty when no profile is installed.
     QString installedProfileName(const Game *game);
 
+    // The config.txt in that folder, which is the one UEVR reads: profile folders come shipping executable first.
+    // Empty until UEVR or an imported profile has written one.
+    QString configFile(const Game *game);
+
+    // Zips that folder at destination the way UEVR's own Export config does: its files at the zip's root, without
+    // plugins/ or sdkdump/. Returns an error in words meant for the user, or empty on success.
+    QString exportProfile(const Game *game, const QString &destination);
+
+    // Where Kaon keeps the profiles an import or a removal replaced, as zips that import again. Empty when it has kept
+    // none for this game.
+    QString backupFolder(const Game *game);
+
     // True when the zip at localPath holds a DLL anywhere inside it. Exported profiles never do; UEVR's own
     // import warns about them because they run as code. False when the zip can't be read at all.
     bool zipContainsDll(const QString &localPath);
 
     // Copies the profile zip at source into each of the game's profile folders, for variant (the settings group of
     // the UEVR build it is imported with). Returns an error message in words meant for the user, or empty on success.
-    // Overwrites the profile files already there.
+    // Overwrites the profile files already there, after saving a copy of them in backupFolder().
     QString importProfile(Game *game, const QUrl &source, const QString &variant);
 
-    // Deletes the profile files from each of the game's profile folders, leaving plugins/ and sdkdump/ alone.
-    // Returns an error message in words meant for the user, or empty on success.
+    // Deletes the profile files from each of the game's profile folders, leaving plugins/ and sdkdump/ alone. A copy
+    // goes to backupFolder() first. Returns an error message in words meant for the user, or empty on success.
     QString removeProfile(Game *game);
 
     // Why profiles can't be managed for this game right now, as a sentence for the user. Empty when

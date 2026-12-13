@@ -33,6 +33,8 @@ public:
     Game::Engines compatibleEngines() const override { return Game::Engine::Unreal; }
     virtual QList<Mod *> dependencies() const override;
     virtual bool isInstalledForGame(const Game *game) const override;
+    // config.txt in the game's profile folder, once UEVR or a profile has written one
+    QString configFileForGame(const Game *game) const final;
 
     enum class Paths
     {

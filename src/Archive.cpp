@@ -1,11 +1,16 @@
 #include "Archive.h"
 
+#include <array>
+
 #include <QCoreApplication>
+#include <QDateTime>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QMutex>
 #include <QProcess>
+#include <QSaveFile>
 #include <QStandardPaths>
 
 Q_LOGGING_CATEGORY(ArchiveLog, "archive")
@@ -166,6 +171,61 @@ with zipfile.ZipFile(path) as z:
     {
         if (error)
             *error = message;
+    }
+
+    quint32 crc32(const QByteArray &data)
+    {
+        static const auto table = [] {
+            std::array<quint32, 256> entries{};
+            for (quint32 i = 0; i < entries.size(); ++i)
+            {
+                auto c = i;
+                for (int bit = 0; bit < 8; ++bit)
+                    c = (c & 1) ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+                entries[i] = c;
+            }
+            return entries;
+        }();
+        quint32 c = 0xFFFFFFFFu;
+        for (const auto byte : data)
+            c = table[(c ^ static_cast<quint8>(byte)) & 0xFFu] ^ (c >> 8);
+        return c ^ 0xFFFFFFFFu;
+    }
+
+    void put16(QByteArray *out, quint32 value)
+    {
+        out->append(static_cast<char>(value & 0xFFu));
+        out->append(static_cast<char>((value >> 8) & 0xFFu));
+    }
+
+    void put32(QByteArray *out, quint32 value)
+    {
+        put16(out, value & 0xFFFFu);
+        put16(out, value >> 16);
+    }
+
+    // A raw deflate stream, cut out of qCompress's output: that is a 4-byte length, then a zlib stream, which is a
+    // 2-byte header, the deflate data and a 4-byte Adler-32.
+    QByteArray deflateRaw(const QByteArray &data)
+    {
+        const auto zlib = qCompress(data, 9);
+        if (zlib.size() < 10)
+            return {};
+        return zlib.mid(6, zlib.size() - 10);
+    }
+
+    // MS-DOS time and date, which have nothing before 1980
+    QPair<quint32, quint32> dosTime(const QDateTime &when)
+    {
+        const auto local = when.isValid() ? when.toLocalTime() : QDateTime::currentDateTime();
+        const auto date = local.date();
+        const auto time = local.time();
+        if (date.year() < 1980)
+            return {0, (0u << 9) | (1u << 5) | 1u};
+        return {(static_cast<quint32>(time.hour()) << 11) | (static_cast<quint32>(time.minute()) << 5) |
+                    static_cast<quint32>(time.second() / 2),
+                (static_cast<quint32>(date.year() - 1980) << 9) | (static_cast<quint32>(date.month()) << 5) |
+                    static_cast<quint32>(date.day())};
     }
 
     bool isSafeArchiveEntry(const QString &raw)
@@ -394,6 +454,111 @@ bool Archive::list(const QString &archive, QStringList *names, QString *error)
     {
         for (const auto &name : QString::fromUtf8(result.out).split('\n'_L1, Qt::SkipEmptyParts))
             names->append(name.endsWith('\r'_L1) ? name.chopped(1) : name);
+    }
+    return true;
+}
+
+bool Archive::writeZip(const QString &dest, const QString &root, const QStringList &files, QString *error)
+{
+    // Well past any settings folder, and under the 4 GiB a zip without zip64 can address
+    constexpr qint64 limit = 512ll * 1024 * 1024;
+    const auto destName = QFileInfo{dest}.fileName();
+    if (files.size() >= 0xFFFF)
+    {
+        setError(error, "There are too many files to put in %1."_L1.arg(destName));
+        return false;
+    }
+
+    QByteArray body;
+    QByteArray directory;
+    for (const auto &relative : files)
+    {
+        if (!isSafeArchiveEntry(relative))
+        {
+            qCWarning(ArchiveLog) << "Refusing to zip" << relative;
+            setError(error, "Kaon couldn't write %1."_L1.arg(destName));
+            return false;
+        }
+        const auto path = QDir{root}.filePath(relative);
+        QFile file{path};
+        if (!file.open(QIODevice::ReadOnly))
+        {
+            qCWarning(ArchiveLog) << "Could not read" << path << file.errorString();
+            setError(error, "Kaon couldn't read %1."_L1.arg(relative));
+            return false;
+        }
+        const auto data = file.readAll();
+        file.close();
+
+        auto packed = data.isEmpty() ? QByteArray{} : deflateRaw(data);
+        const bool deflated = !packed.isEmpty() && packed.size() < data.size();
+        if (!deflated)
+            packed = data;
+        if (body.size() + packed.size() + directory.size() > limit)
+        {
+            setError(error, "This is too big for Kaon to put in a zip."_L1);
+            return false;
+        }
+
+        const auto name = relative.toUtf8();
+        const auto crc = crc32(data);
+        const auto [time, date] = dosTime(QFileInfo{path}.lastModified());
+        const quint32 offset = body.size();
+        // Bit 11: the name is UTF-8
+        constexpr quint32 utf8Names = 0x0800;
+        const quint32 method = deflated ? 8 : 0;
+
+        put32(&body, 0x04034b50);
+        put16(&body, 20);
+        put16(&body, utf8Names);
+        put16(&body, method);
+        put16(&body, time);
+        put16(&body, date);
+        put32(&body, crc);
+        put32(&body, packed.size());
+        put32(&body, data.size());
+        put16(&body, name.size());
+        put16(&body, 0);
+        body.append(name);
+        body.append(packed);
+
+        put32(&directory, 0x02014b50);
+        put16(&directory, 20);
+        put16(&directory, 20);
+        put16(&directory, utf8Names);
+        put16(&directory, method);
+        put16(&directory, time);
+        put16(&directory, date);
+        put32(&directory, crc);
+        put32(&directory, packed.size());
+        put32(&directory, data.size());
+        put16(&directory, name.size());
+        put16(&directory, 0);
+        put16(&directory, 0);
+        put16(&directory, 0);
+        put16(&directory, 0);
+        put32(&directory, 0);
+        put32(&directory, offset);
+        directory.append(name);
+    }
+
+    QByteArray end;
+    put32(&end, 0x06054b50);
+    put16(&end, 0);
+    put16(&end, 0);
+    put16(&end, files.size());
+    put16(&end, files.size());
+    put32(&end, directory.size());
+    put32(&end, body.size());
+    put16(&end, 0);
+
+    QSaveFile out{dest};
+    if (!out.open(QIODevice::WriteOnly) || out.write(body) != body.size() || out.write(directory) != directory.size() ||
+        out.write(end) != end.size() || !out.commit())
+    {
+        qCWarning(ArchiveLog) << "Could not write" << dest << out.errorString();
+        setError(error, "Kaon couldn't write %1."_L1.arg(destName));
+        return false;
     }
     return true;
 }

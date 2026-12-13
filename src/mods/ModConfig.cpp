@@ -7,7 +7,9 @@
 #include <QtMath>
 
 #include "Game.h"
+#include "GameStatus.h"
 #include "GitHubMod.h"
+#include "UevrProfiles.h"
 
 namespace
 {
@@ -826,6 +828,349 @@ namespace
         };
     }
 
+    // A bool for a file the mod reads as an integer, so it is written as 1 or 0
+    ConfigText::Spec flag(QString section, QString label, QString detail, QString alias, bool missing)
+    {
+        auto spec = boolean(std::move(section), std::move(label), std::move(detail), std::move(alias), missing);
+        spec.numericBool = true;
+        return spec;
+    }
+
+    // UEVR's VR.hpp. Combos are stored as their index, toggles as true or false. Defaults are UEVR's own.
+    QList<ConfigText::Spec> uevrSpecs(bool afw)
+    {
+        QStringList methodIds{"0"_L1, "1"_L1, "2"_L1};
+        QStringList methodLabels{"Native stereo"_L1, "Synchronized sequential"_L1, "Alternating (AFR)"_L1};
+        QString methodDetail = "Native stereo draws both eyes each frame and looks best. The other two draw one eye a "
+                               "frame, for games native stereo breaks."_L1;
+        if (afw)
+        {
+            methodIds << "3"_L1;
+            methodLabels << "Alternate Frame Warping"_L1;
+            methodDetail += " Alternate Frame Warping is this build's own, for DX12 games."_L1;
+        }
+        const QStringList aimIds{"0"_L1, "1"_L1, "2"_L1, "3"_L1, "4"_L1, "5"_L1};
+        const QStringList aimLabels{"Game"_L1,
+                                    "Head"_L1,
+                                    "Right controller"_L1,
+                                    "Left controller"_L1,
+                                    "Two hands (right)"_L1,
+                                    "Two hands (left)"_L1};
+
+        return {
+            choice("Rendering"_L1,
+                   "Rendering method"_L1,
+                   methodDetail,
+                   "VR_RenderingMethod"_L1,
+                   "0"_L1,
+                   methodIds,
+                   methodLabels),
+            choice("Rendering"_L1,
+                   "Sequential method"_L1,
+                   "How synchronized sequential holds the game back for the second eye."_L1,
+                   "VR_SyncedSequentialMethod"_L1,
+                   "1"_L1,
+                   {"0"_L1, "1"_L1},
+                   {"Skip tick"_L1, "Skip draw"_L1}),
+            boolean("Rendering"_L1,
+                    "Uncap framerate"_L1,
+                    "Lifts the game's frame limit so it can keep up with the headset."_L1,
+                    "VR_UncapFramerate"_L1,
+                    true),
+            boolean("Rendering"_L1,
+                    "Ghosting fix"_L1,
+                    "Cuts the double image some games show when the eyes are drawn on separate frames."_L1,
+                    "VR_GhostingFix"_L1,
+                    false),
+            setting("Rendering"_L1,
+                    "Separate view states"_L1,
+                    "Turn on only if the ghosting fix doesn't take effect. It makes the game keep a history for each "
+                    "eye. Only some builds have it."_L1,
+                    "bool"_L1,
+                    {"VR_GhostingFixBootstrapViewStates"_L1},
+                    "false"_L1,
+                    {},
+                    {},
+                    true),
+            boolean("Rendering"_L1,
+                    "Native stereo fix"_L1,
+                    "For native stereo games that draw some effects in one eye only."_L1,
+                    "VR_NativeStereoFix"_L1,
+                    false),
+            boolean("Display"_L1,
+                    "Game UI"_L1,
+                    "Shows the game's menus and HUD on a panel in front of you."_L1,
+                    "VR_EnableGUI"_L1,
+                    true),
+            boolean("Display"_L1,
+                    "2D screen mode"_L1,
+                    "Plays the game on a flat screen in the headset instead of in 3D."_L1,
+                    "VR_2DScreenMode"_L1,
+                    false),
+            boolean("Display"_L1, "FPS overlay"_L1, "Shows the frame rate."_L1, "VR_ShowFPSOverlay"_L1, false),
+            boolean("Display"_L1,
+                    "Stats overlay"_L1,
+                    "Shows frame timings and other numbers."_L1,
+                    "VR_ShowStatsOverlay"_L1,
+                    false),
+            number("Display"_L1,
+                   "World scale"_L1,
+                   "How large the world feels around you. Change it in small steps."_L1,
+                   "VR_WorldScale"_L1,
+                   "1.0"_L1),
+            number("Display"_L1,
+                   "Camera forward"_L1,
+                   "Moves the camera forward, in the game's units."_L1,
+                   "VR_CameraForwardOffset"_L1,
+                   "0.0"_L1),
+            number("Display"_L1, "Camera right"_L1, "Moves the camera right."_L1, "VR_CameraRightOffset"_L1, "0.0"_L1),
+            number("Display"_L1, "Camera up"_L1, "Moves the camera up."_L1, "VR_CameraUpOffset"_L1, "0.0"_L1),
+            boolean(
+                "Controls"_L1, "Motion controllers"_L1, "Off uses the gamepad only."_L1, "VR_ControllersAllowed"_L1, true),
+            choice("Controls"_L1,
+                   "Aim with"_L1,
+                   "What the game aims with. Game leaves aiming to the stick or mouse."_L1,
+                   "VR_AimMethod"_L1,
+                   "0"_L1,
+                   aimIds,
+                   aimLabels),
+            choice("Controls"_L1,
+                   "Move toward"_L1,
+                   "Which way forward is when you walk."_L1,
+                   "VR_MovementOrientation"_L1,
+                   "0"_L1,
+                   aimIds,
+                   aimLabels),
+            boolean("Controls"_L1,
+                    "Roomscale movement"_L1,
+                    "Walking around the room moves the player."_L1,
+                    "VR_RoomscaleMovement"_L1,
+                    false),
+            boolean("Controls"_L1,
+                    "Decoupled pitch"_L1,
+                    "Looking up and down moves only your view, not the game's camera. Easier on the stomach."_L1,
+                    "VR_DecoupledPitch"_L1,
+                    false),
+            boolean("Controls"_L1,
+                    "Keep UI level"_L1,
+                    "Keeps the UI panel level while decoupled pitch is on."_L1,
+                    "VR_DecoupledPitchUIAdjust"_L1,
+                    true),
+            boolean("Controls"_L1, "Snap turning"_L1, "Turns in steps with the right stick."_L1, "VR_SnapTurn"_L1, false),
+            number("Controls"_L1, "Snap angle"_L1, "Degrees per snap."_L1, "VR_SnapturnTurnAngle"_L1, "45"_L1),
+            number("Controls"_L1,
+                   "Stick deadzone"_L1,
+                   "How far a stick moves before the game sees it, from 0.01 to 0.9."_L1,
+                   "VR_JoystickDeadzone"_L1,
+                   "0.2"_L1),
+            boolean("Controls"_L1,
+                    "Swap controllers"_L1,
+                    "Trades the left and right controllers' inputs."_L1,
+                    "VR_SwapControllerInputs"_L1,
+                    false),
+            boolean(
+                "Controls"_L1, "D-pad shifting"_L1, "Lets a stick stand in for the d-pad."_L1, "VR_DPadShifting"_L1, true),
+            choice("Controls"_L1,
+                   "D-pad shift with"_L1,
+                   "What turns a stick into the d-pad. The stick-only choices take that stick away from moving."_L1,
+                   "VR_DPadShiftingMethod"_L1,
+                   "0"_L1,
+                   {"0"_L1, "1"_L1, "2"_L1, "3"_L1, "4"_L1, "5"_L1},
+                   {"Right thumbrest, left stick"_L1,
+                    "Left thumbrest, right stick"_L1,
+                    "Left stick"_L1,
+                    "Right stick"_L1,
+                    "Head tilt, left stick"_L1,
+                    "Head tilt, right stick"_L1}),
+        };
+    }
+
+    // The layer's config.cfg, which it reads when the game starts OpenXR. Defaults are the ones it writes itself.
+    QList<ConfigText::Spec> openXrCasSpecs()
+    {
+        return {
+            number("Sharpening"_L1,
+                   "Sharpness"_L1,
+                   "0 is the lightest. Above 1, CAS runs more than once for even more."_L1,
+                   "sharpness"_L1,
+                   "0.6"_L1),
+            flag("Levels"_L1, "Levels"_L1, "Remaps black, white and gamma after sharpening."_L1, "levels_enable"_L1, false),
+            number("Levels"_L1,
+                   "Input black"_L1,
+                   "The input that becomes black, from 0 to 1."_L1,
+                   "levels_in_black"_L1,
+                   "0.0"_L1),
+            number("Levels"_L1,
+                   "Input white"_L1,
+                   "The input that becomes white, from 0 to 1."_L1,
+                   "levels_in_white"_L1,
+                   "1.0"_L1),
+            number("Levels"_L1, "Output black"_L1, "The darkest the output gets."_L1, "levels_out_black"_L1, "0.0"_L1),
+            number("Levels"_L1, "Output white"_L1, "The brightest the output gets."_L1, "levels_out_white"_L1, "1.0"_L1),
+            number("Levels"_L1,
+                   "Gamma"_L1,
+                   "1 leaves the midtones alone. Below 1 is darker, above is brighter."_L1,
+                   "levels_gamma"_L1,
+                   "1.0"_L1),
+            flag("Fake HDR"_L1,
+                 "Fake HDR"_L1,
+                 "Deepens contrast before levels. It runs after sharpening."_L1,
+                 "fakehdr_enable"_L1,
+                 false),
+            number("Fake HDR"_L1, "Strength"_L1, "How strong the effect is."_L1, "fakehdr_power"_L1, "1.30"_L1),
+            number(
+                "Fake HDR"_L1, "Inner radius"_L1, "Where the effect starts to fade."_L1, "fakehdr_radius1"_L1, "0.793"_L1),
+            number("Fake HDR"_L1, "Outer radius"_L1, "Where the effect has faded out."_L1, "fakehdr_radius2"_L1, "0.87"_L1),
+            flag("Debug"_L1,
+                 "Debug overlay"_L1,
+                 "Draws a border to show the layer is running."_L1,
+                 "debug_overlay"_L1,
+                 false),
+        };
+    }
+
+    // vrport.ini. The port reads every toggle as an integer, and rereads the file while the game runs.
+    QList<ConfigText::Spec> cyberpunkSpecs()
+    {
+        return {
+            flag("Movement"_L1, "Snap turning"_L1, "Turns in steps with the right stick."_L1, "xr_snap_turn"_L1, false),
+            number("Movement"_L1, "Snap angle"_L1, "Degrees per snap."_L1, "xr_snap_turn_angle_deg"_L1, "30"_L1),
+            choice("Movement"_L1,
+                   "Move toward"_L1,
+                   "Which way forward is when you walk."_L1,
+                   "xr_movement_source"_L1,
+                   "0"_L1,
+                   {"0"_L1, "1"_L1, "2"_L1, "3"_L1},
+                   {"Game"_L1, "Head"_L1, "Left hand"_L1, "Right hand"_L1}),
+            choice("Movement"_L1,
+                   "Sprint"_L1,
+                   "Click sprints until you let go of the stick. Hold sprints while the stick is pushed all the way."_L1,
+                   "xr_sprint_mode"_L1,
+                   "1"_L1,
+                   {"1"_L1, "0"_L1},
+                   {"Click"_L1, "Hold"_L1}),
+            flag("Movement"_L1,
+                 "Roomscale movement"_L1,
+                 "Walking around the room moves V."_L1,
+                 "xr_roomscale_movement"_L1,
+                 true),
+            flag("Movement"_L1, "Physical crouch"_L1, "Crouching in the room crouches V."_L1, "xr_physical_crouch"_L1, true),
+            flag("Movement"_L1, "Swim strokes"_L1, "Swim by stroking with your arms."_L1, "xr_breaststroke_swim"_L1, true),
+            flag("Movement"_L1,
+                 "Climb by grip"_L1,
+                 "Climb ladders by gripping the rungs."_L1,
+                 "xr_ladder_grip_climb"_L1,
+                 true),
+            flag("Hands"_L1, "Left handed"_L1, "Trades the controllers' roles."_L1, "xr_left_handed"_L1, false),
+            flag("Hands"_L1,
+                 "Body holsters"_L1,
+                 "Draw weapons from where they sit on your body. Off is back for slot 1, right hip for slot 2 and left "
+                 "hip for slot 3."_L1,
+                 "xr_immersive_holsters"_L1,
+                 true),
+            flag("Hands"_L1, "Grab the wheel"_L1, "Steer cars by holding the wheel."_L1, "xr_wheel_grab"_L1, true),
+            number("View"_L1,
+                   "World scale"_L1,
+                   "1 is normal size. Below 1 makes the world bigger."_L1,
+                   "xr_world_scale"_L1,
+                   "1.0"_L1),
+            number("View"_L1, "IPD scale"_L1, "Scales the distance between the eyes."_L1, "xr_ipd_scale"_L1, "1.0"_L1),
+            number("View"_L1, "Sharpness"_L1, "From 0 to 1. 0 still sharpens a little."_L1, "xr_sharpness"_L1, "0.0"_L1),
+        };
+    }
+
+    // The plugin's BepInEx config. Ranges are the ones the in-game VR menu allows.
+    QList<ConfigText::Spec> lanaSpecs()
+    {
+        const auto withSection = [](ConfigText::Spec spec, const QString &section) {
+            spec.aliases.prepend(section + '.'_L1 + spec.aliases.constFirst());
+            return spec;
+        };
+        const QStringList quality{"0"_L1, "1"_L1, "2"_L1};
+        const QStringList qualityLabels{"Low"_L1, "Medium"_L1, "High"_L1};
+        return {
+            withSection(number("Screen"_L1, "Screen size"_L1, "Width in meters, from 1 to 10."_L1, "Width"_L1, "3"_L1),
+                        "Screen"_L1),
+            withSection(number("Screen"_L1,
+                               "Screen distance"_L1,
+                               "How far away it is, in meters, from 1 to 10."_L1,
+                               "Distance"_L1,
+                               "2.5"_L1),
+                        "Screen"_L1),
+            withSection(boolean("Screen"_L1,
+                                "Cutscene borders"_L1,
+                                "Keeps the black bars the game adds during cutscenes."_L1,
+                                "CutsceneBorders"_L1,
+                                false),
+                        "Screen"_L1),
+            withSection(number("Stereo"_L1,
+                               "Stereo strength"_L1,
+                               "1 uses your own eye distance, 0 is flat, up to 3."_L1,
+                               "Strength"_L1,
+                               "1"_L1),
+                        "Stereo"_L1),
+            withSection(number("Stereo"_L1,
+                               "Head tracking"_L1,
+                               "How much moving your head shifts the view through the screen. 1 is true to life, 0 is "
+                               "off."_L1,
+                               "HeadTracking"_L1,
+                               "1"_L1),
+                        "Stereo"_L1),
+            withSection(choice("Surroundings"_L1,
+                               "Sky quality"_L1,
+                               "Higher uses more video memory and can hitch when the sky changes."_L1,
+                               "Quality"_L1,
+                               "1"_L1,
+                               quality,
+                               qualityLabels),
+                        "Skybox"_L1),
+            withSection(
+                boolean("Surroundings"_L1, "3D scenery"_L1, "The platform and village around you."_L1, "Enabled"_L1, true),
+                "Scenery"_L1),
+            withSection(number("Surroundings"_L1, "Scenery size"_L1, "From 0.5 to 1.5."_L1, "Scale"_L1, "1"_L1),
+                        "Scenery"_L1),
+            withSection(number("Surroundings"_L1,
+                               "Platform position"_L1,
+                               "Where you stand, in meters toward the front edge, from -1.2 to 1.2."_L1,
+                               "Position"_L1,
+                               "0.5"_L1),
+                        "Scenery"_L1),
+            withSection(
+                number("Water"_L1, "Water level"_L1, "In meters from the floor, from -1 to 1."_L1, "Level"_L1, "-0.5"_L1),
+                "Water"_L1),
+            withSection(number("Water"_L1, "Ripples"_L1, "0 is still water, up to 2."_L1, "RippleStrength"_L1, "1"_L1),
+                        "Water"_L1),
+            withSection(boolean("Water"_L1,
+                                "Screen reflection"_L1,
+                                "Shows the screen reflected in the water."_L1,
+                                "ScreenReflection"_L1,
+                                true),
+                        "Water"_L1),
+            withSection(choice("Water"_L1,
+                               "Reflection quality"_L1,
+                               "Costs almost nothing either way."_L1,
+                               "ReflectionQuality"_L1,
+                               "1"_L1,
+                               quality,
+                               qualityLabels),
+                        "Water"_L1),
+            withSection(number("Rendering"_L1,
+                               "Resolution scale"_L1,
+                               "Scales the resolution of each eye."_L1,
+                               "ResolutionScale"_L1,
+                               "1"_L1),
+                        "Rendering"_L1),
+            withSection(choice("Rendering"_L1,
+                               "OpenXR runtime"_L1,
+                               "Active uses the runtime the system has set. Off plays on the monitor."_L1,
+                               "Runtime"_L1,
+                               "auto"_L1,
+                               {"auto"_L1, "steamvr"_L1, "vdxr"_L1, "off"_L1},
+                               {"Active"_L1, "SteamVR"_L1, "Virtual Desktop"_L1, "Off"_L1}),
+                        "OpenXR"_L1),
+        };
+    }
+
     struct Schema
     {
         ConfigText::Syntax syntax;
@@ -855,6 +1200,26 @@ namespace
                     "OptiScaler reads OptiScaler.ini next to the game when it starts. Auto leaves each setting on "
                     "OptiScaler's own default. The in-game menu (Insert) can change more than Kaon shows here."_L1,
                     optiScalerSpecs()};
+        if (group == "uevr"_L1 || group == "uevr-joeyhodge"_L1 || group == "avowed-uevr"_L1 || group == "uevr-afw"_L1 ||
+            group == "uevr-custom"_L1)
+            // A custom build may be AFW's, so it gets AFW's rendering method too
+            return {ConfigText::Syntax::Equals,
+                    "UEVR reads this file when it attaches to the game. Its in-game menu (Insert) has many more "
+                    "settings, and saving there writes over these."_L1,
+                    uevrSpecs(group == "uevr-afw"_L1 || group == "uevr-custom"_L1)};
+        if (group == "openxr-cas"_L1)
+            return {
+                ConfigText::Syntax::Equals, "OpenXR CAS reads this file when the game starts OpenXR."_L1, openXrCasSpecs()};
+        if (group == "cyberpunkvr"_L1)
+            return {ConfigText::Syntax::Equals,
+                    "The port picks up changes here while the game runs. Its overlay (F10) has many more settings, "
+                    "and changing one there writes over this file."_L1,
+                    cyberpunkSpecs()};
+        if (group == "lanavr"_L1 || group == "lanavr2"_L1)
+            return {ConfigText::Syntax::Ini,
+                    "The game reads this file when it starts. The VR menu in the game's settings changes the same "
+                    "values."_L1,
+                    lanaSpecs()};
         return {};
     }
 } // namespace
@@ -1090,8 +1455,11 @@ bool ModConfigs::available(Mod *mod, Game *game, int revision) const
 {
     Q_UNUSED(revision)
     // A config path with no schema is what put a broken "UEVR AFW" button on every prefixed game.
-    return mod && game && mod->isInstalledForGame(game) && !mod->configFileForGame(game).isEmpty() &&
-           !schemaFor(mod).specs.isEmpty();
+    if (!mod || !game || !mod->isInstalledForGame(game) || mod->configFileForGame(game).isEmpty() ||
+        schemaFor(mod).specs.isEmpty())
+        return false;
+    // Every UEVR build reads the same config.txt. The one the game launches with is the one whose settings these are.
+    return !mod->supportsProfiles() || GameStatus::instance()->preferredMod(game) == mod;
 }
 
 bool ModConfigs::open(Mod *mod, Game *game)
@@ -1103,6 +1471,10 @@ bool ModConfigs::open(Mod *mod, Game *game)
     };
     if (!mod || !game)
         return fail("Kaon couldn't open those settings."_L1);
+
+    // Another UEVR build may have left its settings in the file. This build's own come back first, as when it launches.
+    if (mod->supportsProfiles())
+        UevrProfiles::switchConfigTo(game, mod->settingsGroup());
 
     const auto path = mod->configFileForGame(game);
     if (path.isEmpty() || !mod->isInstalledForGame(game))

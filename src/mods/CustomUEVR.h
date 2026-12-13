@@ -39,6 +39,8 @@ public:
     Game::Engines compatibleEngines() const override { return Game::Engine::Unreal; }
     QList<Mod *> dependencies() const override;
     bool isInstalledForGame(const Game *game) const override;
+    // config.txt in the game's profile folder, once UEVR or a profile has written one
+    QString configFileForGame(const Game *game) const final;
     QString releaseTitle(const ModRelease *release) const override;
 
     QString basePath() const;

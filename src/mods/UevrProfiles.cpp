@@ -4,6 +4,7 @@
 #include <memory>
 
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -299,6 +300,97 @@ namespace
         if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size() && out.commit())
             qCInfo(UevrProfilesLog) << "Dropped AFW's rendering method from" << config << "for" << variant;
     }
+
+    // The profile folder holding a config.txt, which is the profile in use. Empty when there is none.
+    QString installedProfileDir(const Game *game)
+    {
+        for (const auto &dir : UevrProfiles::profileDirsForGame(game, false))
+            for (const auto &entry : QDir{dir}.entryList(QDir::Files))
+                if (entry.compare("config.txt"_L1, Qt::CaseInsensitive) == 0)
+                    return dir;
+        return {};
+    }
+
+    // A profile's files, relative to its folder, picked the way UEVR's own export picks them: plugins/ and sdkdump/
+    // stay out at any depth. So do the copies an import keeps while it runs, and links.
+    QStringList profileFiles(const QString &dir)
+    {
+        QStringList files;
+        const auto walk = [&dir, &files](const auto &self, const QString &relative) -> void {
+            const QDir here{relative.isEmpty() ? dir : dir + '/'_L1 + relative};
+            for (const auto &info :
+                 here.entryInfoList(QDir::Files | QDir::Dirs | QDir::Hidden | QDir::NoDotAndDotDot, QDir::Name))
+            {
+                if (info.isSymLink())
+                    continue;
+                const auto name = info.fileName();
+                const auto path = relative.isEmpty() ? name : relative + '/'_L1 + name;
+                if (info.isDir())
+                {
+                    if (name.compare("plugins"_L1, Qt::CaseInsensitive) != 0 &&
+                        name.compare("sdkdump"_L1, Qt::CaseInsensitive) != 0)
+                        self(self, path);
+                }
+                else if (!name.endsWith(".kaon-bak"_L1) && !name.endsWith(".kaon-new"_L1))
+                    files << path;
+            }
+        };
+        walk(walk, QString{});
+        return files;
+    }
+
+    // How many replaced profiles Kaon keeps for each game
+    constexpr qsizetype keptBackups = 10;
+
+    // Outside the prefix, so a backup outlives the prefix and never ends up in an exported profile. One folder per
+    // game, named so a person can find it: "Stray (1332010)".
+    QString backupDirFor(const Game *game)
+    {
+        static const QRegularExpression unsafe{R"([^A-Za-z0-9 ._()+-])"_L1};
+        auto name = game->name() + " ("_L1 + game->settingsId() + ')'_L1;
+        name.replace(unsafe, "_"_L1);
+        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/uevr-profile-backups/"_L1 + name;
+    }
+
+    // Saves the profile in use as a zip before something replaces it. True when it was saved or there was nothing to
+    // save; false, with error in words meant for the user, when the copy couldn't be made.
+    bool backUpProfile(const Game *game, QString *error)
+    {
+        const auto dir = installedProfileDir(game);
+        if (dir.isEmpty())
+            return true;
+        const auto files = profileFiles(dir);
+        if (files.isEmpty())
+            return true;
+
+        const auto folder = backupDirFor(game);
+        const auto refused = "Kaon couldn't save a copy of the profile that's there now, so it left it alone."_L1;
+        if (!QDir{}.mkpath(folder))
+        {
+            qCWarning(UevrProfilesLog) << "Could not create" << folder;
+            *error = refused;
+            return false;
+        }
+        // Named like the profile folder, the way UEVR names an export, so it imports again as it is
+        const auto stem =
+            folder + '/'_L1 + QDir{dir}.dirName() + '-'_L1 + QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss"_L1);
+        auto target = stem + ".zip"_L1;
+        for (int i = 2; QFileInfo::exists(target); ++i)
+            target = stem + '-'_L1 + QString::number(i) + ".zip"_L1;
+        QString zipError;
+        if (!Archive::writeZip(target, dir, files, &zipError))
+        {
+            qCWarning(UevrProfilesLog) << "Could not back up" << dir << zipError;
+            *error = refused;
+            return false;
+        }
+        qCInfo(UevrProfilesLog) << "Saved the profile in" << dir << "to" << target;
+
+        const auto saved = QDir{folder}.entryInfoList({"*.zip"_L1}, QDir::Files, QDir::Time);
+        for (auto i = keptBackups; i < saved.size(); ++i)
+            QFile::remove(saved.at(i).absoluteFilePath());
+        return true;
+    }
 } // namespace
 
 QStringList UevrProfiles::profileDirsForGame(const Game *game, bool create, QString *error)
@@ -344,16 +436,44 @@ QStringList UevrProfiles::profileDirsForGame(const Game *game, bool create, QStr
 
 QString UevrProfiles::installedProfileName(const Game *game)
 {
-    for (const auto &dir : profileDirsForGame(game, false))
-    {
-        // The file system may spell the name differently; match case-insensitively like Windows does
-        for (const auto &entry : QDir{dir}.entryList(QDir::Files))
-        {
-            if (entry.compare("config.txt"_L1, Qt::CaseInsensitive) == 0)
-                return QDir{dir}.dirName();
-        }
-    }
+    const auto dir = installedProfileDir(game);
+    return dir.isEmpty() ? QString{} : QDir{dir}.dirName();
+}
+
+QString UevrProfiles::configFile(const Game *game)
+{
+    const auto dir = installedProfileDir(game);
+    return dir.isEmpty() ? QString{} : configIn(dir);
+}
+
+QString UevrProfiles::exportProfile(const Game *game, const QString &destination)
+{
+    const auto dir = installedProfileDir(game);
+    if (dir.isEmpty())
+        return "This game has no UEVR profile to export yet."_L1;
+    if (destination.isEmpty())
+        return "Pick where to save the profile."_L1;
+    auto target = QFileInfo{destination}.absoluteFilePath();
+    if (!target.endsWith(".zip"_L1, Qt::CaseInsensitive))
+        target += ".zip"_L1;
+    // Saved inside the profile, it would end up in the next export
+    if (isInsideDir(dir, target))
+        return "Save the profile somewhere outside the game's own profile folder."_L1;
+
+    const auto files = profileFiles(dir);
+    QString error;
+    if (!Archive::writeZip(target, dir, files, &error))
+        return error;
+    qCInfo(UevrProfilesLog) << "Exported" << files.size() << "profile files from" << dir << "to" << target;
     return {};
+}
+
+QString UevrProfiles::backupFolder(const Game *game)
+{
+    if (!game)
+        return {};
+    const auto folder = backupDirFor(game);
+    return QDir{folder}.entryList({"*.zip"_L1}, QDir::Files).isEmpty() ? QString{} : folder;
 }
 
 bool UevrProfiles::zipContainsDll(const QString &localPath)
@@ -471,6 +591,10 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source, const QStrin
     if (!settled)
         return "That ZIP has no config.txt in it, so Kaon can't use it as a UEVR profile."_L1;
 
+    // The profile this replaces may be one someone tuned by hand
+    if (!backUpProfile(game, &error))
+        return error;
+
     // Snapshot existing profile files (excluding plugins/ and sdkdump/) so stale files from an older
     // profile are removed after the new profile copies in cleanly.
     QStringList previousFiles;
@@ -543,6 +667,8 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source, const QStrin
 
 QString UevrProfiles::removeProfile(Game *game)
 {
+    if (QString error; !backUpProfile(game, &error))
+        return error;
     // Settings put aside for another build would otherwise come back the next time that one starts. Forgotten first,
     // while the folders they are filed under are still there to name them.
     forgetOtherConfigs(game);

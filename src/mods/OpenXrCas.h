@@ -35,6 +35,8 @@ public:
                Game::Engine::Source;
     }
     bool isInstalledForGame(const Game *game) const final;
+    // config.cfg in the prefix's Local AppData, once the layer or Kaon has written it
+    QString configFileForGame(const Game *game) const final;
     QString installHoldReason(const Game *game) const final;
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
 

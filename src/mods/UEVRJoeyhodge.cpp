@@ -64,6 +64,11 @@ bool UEVRJoeyhodge::isInstalledForGame(const Game *) const
     return currentRelease() && currentRelease()->downloaded();
 }
 
+QString UEVRJoeyhodge::configFileForGame(const Game *game) const
+{
+    return UevrProfiles::configFile(game);
+}
+
 void UEVRJoeyhodge::downloadRelease(ModRelease *release)
 {
     if (!release || release->assets().isEmpty())

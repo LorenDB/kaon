@@ -187,6 +187,17 @@ QList<Game::LaunchOption> CyberpunkVR::preferredInstallCandidates(const Game *ga
     return all.isEmpty() ? all : QList<Game::LaunchOption>{all.constFirst()};
 }
 
+QString CyberpunkVR::configFileForGame(const Game *game) const
+{
+    if (!isInstalledForGame(game))
+        return {};
+    const auto root = cyberpunkGameRoot(game);
+    if (root.isEmpty())
+        return {};
+    const auto path = Game::resolveWindowsPath(root, "cyberpunkvrport/config/vrport.ini"_L1);
+    return QFileInfo::exists(path) ? path : QString{};
+}
+
 QVariantList CyberpunkVR::softHints(const Game *game) const
 {
     QVariantList out;

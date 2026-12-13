@@ -38,6 +38,8 @@ namespace ConfigText
         QStringList choiceLabels;
         // Leave the setting out of the form when the file doesn't already have it
         bool onlyIfPresent = false;
+        // For bool: write 1 and 0 rather than true and false, for mods that read the value as an integer
+        bool numericBool = false;
         // For autoNumber: slider bounds when ranged is true. manualDefault is what Auto off starts from.
         bool ranged = false;
         double minimum = 0;

@@ -106,7 +106,12 @@ namespace ConfigText
             if (field.spec.kind == "keys"_L1)
                 return writeKeys(field.value);
             if (field.spec.kind == "bool"_L1)
-                return field.value == "true"_L1 ? "true"_L1 : "false"_L1;
+            {
+                const auto on = field.value == "true"_L1;
+                if (field.spec.numericBool)
+                    return on ? "1"_L1 : "0"_L1;
+                return on ? "true"_L1 : "false"_L1;
+            }
             const auto trimmed = field.value.trimmed();
             // In YAML, an empty scalar (`key: `) parses back as a map header. Write `""` so it stays a scalar.
             if (syntax == Syntax::Yaml && field.spec.kind == "text"_L1 && trimmed.isEmpty())
@@ -337,16 +342,18 @@ namespace ConfigText
 
         int endOfIniSection(const QStringList &lines, int sectionLine)
         {
+            auto end = static_cast<int>(lines.size());
             for (int i = sectionLine + 1; i < lines.size(); ++i)
             {
-                if (!parseIniSectionHeader(lines.at(i)))
-                    continue;
-                auto at = i;
-                while (at > sectionLine + 1 && lines.at(at - 1).trimmed().isEmpty())
-                    --at;
-                return at;
+                if (parseIniSectionHeader(lines.at(i)))
+                {
+                    end = i;
+                    break;
+                }
             }
-            return static_cast<int>(lines.size());
+            while (end > sectionLine + 1 && lines.at(end - 1).trimmed().isEmpty())
+                --end;
+            return end;
         }
 
         int insertAt(const QStringList &lines, int sectionLine, int sectionIndent)
@@ -479,9 +486,18 @@ namespace ConfigText
         }
 
         auto lines = document.lines;
-        QList<QPair<int, QString>> inserts;
+        // group keeps lines that land on the same index in order: 0 is a key for a section the file already has,
+        // and each section this save adds gets its own number, so its header and keys stay together after them.
+        struct Insert
+        {
+            int at;
+            int group;
+            QString text;
+        };
+        QList<Insert> inserts;
         // Sections this save is about to add. Indexes refer to the file before any insert.
         QHash<QString, int> plannedSections;
+        QHash<QString, int> plannedGroups;
 
         const auto queueSection = [&](const auto &queue, const QString &path) -> void {
             if (path.isEmpty() || document.sectionLines.contains(path) || plannedSections.contains(path))
@@ -493,8 +509,12 @@ namespace ConfigText
                 at = insertAt(lines, document.sectionLines.value(parent), document.sectionIndents.value(parent));
             else if (!parent.isEmpty())
                 at = plannedSections.value(parent);
-            inserts.append({at, QString{path.count('.'_L1) * 2, u' '} + lastComponent(path) + u':'});
-            plannedSections.insert(path, at);
+            // A section nested in one this save adds belongs to that one's block.
+            const auto group = plannedGroups.value(parent, static_cast<int>(plannedGroups.size()) + 1);
+            inserts.append(
+                {static_cast<int>(at), group, QString{path.count('.'_L1) * 2, u' '} + lastComponent(path) + u':'});
+            plannedSections.insert(path, static_cast<int>(at));
+            plannedGroups.insert(path, group);
         };
 
         // A new ini key belongs to the first section. Appending it would put it under whatever section comes last.
@@ -525,7 +545,8 @@ namespace ConfigText
                 lines[field.line] = formatted;
             else if (field.line < 0)
             {
-                auto at = lines.size();
+                auto at = static_cast<int>(lines.size());
+                auto group = 0;
                 if (document.syntax == Syntax::Yaml && !field.parentPath.isEmpty())
                 {
                     if (!document.sectionLines.contains(field.parentPath))
@@ -535,6 +556,7 @@ namespace ConfigText
                                       document.sectionLines.value(field.parentPath),
                                       document.sectionIndents.value(field.parentPath)) :
                              plannedSections.value(field.parentPath);
+                    group = plannedGroups.value(field.parentPath);
                 }
                 else if (document.syntax == Syntax::Ini)
                 {
@@ -547,12 +569,16 @@ namespace ConfigText
                             if (!plannedSections.contains(field.parentPath))
                             {
                                 const auto sectionAt = static_cast<int>(lines.size());
-                                if (!lines.isEmpty() && !lines.constLast().trimmed().isEmpty())
-                                    inserts.append({sectionAt, QString{}});
-                                inserts.append({sectionAt, u'[' + field.parentPath + u']'});
+                                const auto sectionGroup = static_cast<int>(plannedGroups.size()) + 1;
+                                // Every new section after the first follows a key, so each needs its own gap.
+                                if (!plannedGroups.isEmpty() || (!lines.isEmpty() && !lines.constLast().trimmed().isEmpty()))
+                                    inserts.append({sectionAt, sectionGroup, QString{}});
+                                inserts.append({sectionAt, sectionGroup, u'[' + field.parentPath + u']'});
                                 plannedSections.insert(field.parentPath, sectionAt);
+                                plannedGroups.insert(field.parentPath, sectionGroup);
                             }
                             at = plannedSections.value(field.parentPath);
+                            group = plannedGroups.value(field.parentPath);
                         }
                     }
                     else
@@ -560,15 +586,16 @@ namespace ConfigText
                         at = endOfFirstSection();
                     }
                 }
-                inserts.append({at, formatted});
+                inserts.append({at, group, formatted});
             }
         }
-        // Sort ascending by target index (preserving queued order at equal indices), then apply bottom-up
+        // Sort by target index, then group (preserving queued order within one), then apply bottom-up
         // so earlier insertions never shift later target indices.
-        std::stable_sort(
-            inserts.begin(), inserts.end(), [](const auto &a, const auto &b) { return a.first < b.first; });
-        for (int i = inserts.size() - 1; i >= 0; --i)
-            lines.insert(inserts.at(i).first, inserts.at(i).second);
+        std::stable_sort(inserts.begin(), inserts.end(), [](const Insert &a, const Insert &b) {
+            return a.at != b.at ? a.at < b.at : a.group < b.group;
+        });
+        for (auto i = inserts.size() - 1; i >= 0; --i)
+            lines.insert(inserts.at(i).at, inserts.at(i).text);
 
         if (out)
             *out = joinLines(lines, document.newline, document.trailingNewline);
@@ -689,6 +716,34 @@ namespace ConfigText
         optiDoc.fields[0].value = "true"_L1;
         if (!saveText(optiDoc, &saved, &why) || !saved.contains("[FrameGen]\nEnabled=true\n"_L1) ||
             !saved.contains("[CAS]\nEnabled=false\n"_L1) || saved.contains("[CAS]\nEnabled=true"_L1))
+            return false;
+
+        // A key for the last section stays in it when the same save adds sections after it.
+        const auto lana = "[Water]\nLevel = -0.5\n"_L1;
+        auto lanaDoc = loadText(Syntax::Ini,
+                                lana,
+                                {field("number"_L1, "Skybox.Quality"_L1, "1"_L1),
+                                 field("number"_L1, "Water.RippleStrength"_L1, "1"_L1),
+                                 field("number"_L1, "Rendering.ResolutionScale"_L1, "1"_L1)});
+        lanaDoc.fields[0].value = "2"_L1;
+        lanaDoc.fields[1].value = "1.5"_L1;
+        lanaDoc.fields[2].value = "0.8"_L1;
+        const auto lanaSaved =
+            "[Water]\nLevel = -0.5\nRippleStrength = 1.5\n\n[Skybox]\nQuality = 2\n\n[Rendering]\nResolutionScale = 0.8\n"_L1;
+        if (!saveText(lanaDoc, &saved, &why) || saved != lanaSaved)
+            return false;
+
+        // A bool read as an integer is written back as one: "true" would read as 0.
+        auto pulse = field("bool"_L1, "xr_snap_turn"_L1, "false"_L1);
+        pulse.numericBool = true;
+        const auto pulseText = "xr_snap_turn=0\n"_L1;
+        if (!roundTrip(Syntax::Equals, pulseText, {pulse}, &why))
+            return false;
+        auto pulseDoc = loadText(Syntax::Equals, pulseText, {pulse});
+        if (pulseDoc.fields[0].value != "false"_L1)
+            return false;
+        pulseDoc.fields[0].value = "true"_L1;
+        if (!saveText(pulseDoc, &saved, &why) || saved != "xr_snap_turn=1\n"_L1)
             return false;
 
         // autoNumber keeps "auto" and rejects numbers outside the slider range.

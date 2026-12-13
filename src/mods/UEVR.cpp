@@ -60,6 +60,11 @@ bool UEVR::isInstalledForGame(const Game *game) const
     return currentRelease() && currentRelease()->downloaded();
 }
 
+QString UEVR::configFileForGame(const Game *game) const
+{
+    return UevrProfiles::configFile(game);
+}
+
 void UEVR::downloadRelease(ModRelease *release)
 {
     if (!release || release->assets().isEmpty())

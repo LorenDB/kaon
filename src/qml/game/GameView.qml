@@ -851,6 +851,12 @@ Item {
                 Column {
                     id: profileSection
 
+                    // Where Kaon keeps profiles an import or removal replaced. Read again after each, through revision.
+                    readonly property string backups: {
+                        if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsProfiles || !view.game)
+                            return "";
+                        return view.cardMod.profileBackupFolder(view.game);
+                    }
                     readonly property bool bundled: GameStatus.revision >= 0 && view.cardMod !== null && view.cardMod.hasBundledProfile()
                     readonly property string profileHold: {
                         if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsProfiles || !view.game)
@@ -883,11 +889,13 @@ Item {
                         const m = targetMod ?? view.cardMod;
                         if (!g || !m)
                             return;
+                        const replacing = m.profileName(g) !== "";
                         const err = m.importProfile(g, url);
                         if (err !== "")
                             Nav.notify(err, "fail");
                         else
-                            Nav.notify("Imported profile for " + g.name);
+                            Nav.notify(replacing ? "Imported profile for " + g.name + ". The old one is in Backups." :
+                                                   "Imported profile for " + g.name);
                     }
 
                     spacing: 8
@@ -968,6 +976,22 @@ Item {
                         }
 
                         VButton {
+                            enabled: profileSection.profileHold === ""
+                            icon: "download"
+                            small: true
+                            text: "Export"
+                            visible: profileSection.profileName !== ""
+
+                            onClicked: {
+                                profileExporter.targetGame = view.game;
+                                profileExporter.targetMod = view.cardMod;
+                                profileExporter.selectedFile = profileExporter.currentFolder + "/" + profileSection.profileName
+                                        + ".zip";
+                                profileExporter.open();
+                            }
+                        }
+
+                        VButton {
                             small: true
                             text: "Remove"
                             visible: profileSection.profileName !== ""
@@ -978,13 +1002,26 @@ Item {
                                 if (!targetGame || !targetMod)
                                     return;
                                 Nav.confirm("Remove the profile for " + targetGame.name + "?",
-                                            "This deletes the imported profile for this game.", "Remove", () => {
+                                            "This deletes the profile from the game. Kaon keeps a copy in Backups.",
+                                            "Remove", () => {
                                                 const err = targetMod.removeProfile(targetGame);
                                                 if (err !== "")
                                                     Nav.notify(err, "fail");
                                                 else
                                                     Nav.notify("Removed profile for " + targetGame.name);
                                             }, true);
+                            }
+                        }
+
+                        VButton {
+                            icon: "folder"
+                            small: true
+                            text: "Backups"
+                            visible: profileSection.backups !== ""
+
+                            onClicked: {
+                                if (!view.cardMod.openProfileBackups(view.game))
+                                    Nav.notify("Kaon keeps replaced profiles in " + profileSection.backups, "fail");
                             }
                         }
                     }
@@ -1045,6 +1082,31 @@ Item {
                                     width: Math.max(0, profileSection.width - 140)
                                 }
                             }
+                        }
+                    }
+
+                    FileDialog {
+                        id: profileExporter
+
+                        property Game targetGame: null
+                        property Mod targetMod: null
+
+                        currentFolder: StandardPaths.standardLocations(StandardPaths.HomeLocation)[0]
+                        defaultSuffix: "zip"
+                        fileMode: FileDialog.SaveFile
+                        nameFilters: ["UEVR profile (*.zip)"]
+                        title: "Save the UEVR profile"
+
+                        onAccepted: {
+                            const g = profileExporter.targetGame;
+                            const m = profileExporter.targetMod;
+                            if (!g || !m)
+                                return;
+                            const err = m.exportProfile(g, profileExporter.selectedFile);
+                            if (err !== "")
+                                Nav.notify(err, "fail");
+                            else
+                                Nav.notify("Saved the profile for " + g.name);
                         }
                     }
 

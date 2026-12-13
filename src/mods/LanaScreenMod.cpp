@@ -406,6 +406,17 @@ QMap<int, Game::LaunchOption> LanaScreenMod::acceptableInstallCandidates(const G
     return options;
 }
 
+QString LanaScreenMod::configFileForGame(const Game *game) const
+{
+    if (!isInstalledForGame(game))
+        return {};
+    const auto dir = gameDirFor(game);
+    if (dir.isEmpty())
+        return {};
+    const auto cfg = Game::resolveWindowsPath(dir, configRelative());
+    return QFileInfo::exists(cfg) ? cfg : QString{};
+}
+
 QVariantList LanaScreenMod::softHints(const Game *game) const
 {
     if (!isInstalledForGame(game))

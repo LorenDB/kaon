@@ -93,6 +93,11 @@ bool AvowedUEVR::isInstalledForGame(const Game *) const
     return currentRelease() && currentRelease()->downloaded();
 }
 
+QString AvowedUEVR::configFileForGame(const Game *game) const
+{
+    return UevrProfiles::configFile(game);
+}
+
 bool AvowedUEVR::targetsGame(const Game *game) const
 {
     if (!game)

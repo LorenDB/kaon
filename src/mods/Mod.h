@@ -274,6 +274,13 @@ public:
         Q_UNUSED(game)
         return {};
     }
+    // Saves the game's profile as a zip at destination, with this mod's settings in it. Returns an error in words
+    // meant for the user, or empty on success.
+    Q_INVOKABLE QString exportProfile(Game *game, const QUrl &destination);
+    // Where Kaon keeps the profiles an import or a removal replaced. Empty when it has kept none for this game.
+    Q_INVOKABLE QString profileBackupFolder(Game *game) const;
+    // Opens that folder in the file manager. False when there is nothing there or it couldn't be opened.
+    Q_INVOKABLE bool openProfileBackups(Game *game) const;
     Q_INVOKABLE virtual QString profileHoldReason(Game *game)
     {
         Q_UNUSED(game)

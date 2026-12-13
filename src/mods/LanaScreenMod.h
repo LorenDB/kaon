@@ -24,6 +24,8 @@ public:
     QString installHoldReason(const Game *game) const final;
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
     QVariantList softHints(const Game *game) const final;
+    // The plugin's BepInEx config, which it writes the first time it runs
+    QString configFileForGame(const Game *game) const final;
 
 public slots:
     void uninstallMod(Game *game) override;

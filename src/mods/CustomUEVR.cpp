@@ -249,6 +249,11 @@ bool CustomUEVR::isInstalledForGame(const Game *) const
     return currentRelease() && currentRelease()->downloaded();
 }
 
+QString CustomUEVR::configFileForGame(const Game *game) const
+{
+    return UevrProfiles::configFile(game);
+}
+
 QString CustomUEVR::releaseTitle(const ModRelease *release) const
 {
     return release ? release->name() : QString{};
