@@ -1,5 +1,6 @@
 #include "Archive.h"
 
+#include <algorithm>
 #include <array>
 
 #include <QCoreApplication>
@@ -11,6 +12,7 @@
 #include <QMutex>
 #include <QProcess>
 #include <QSaveFile>
+#include <QSet>
 #include <QStandardPaths>
 
 Q_LOGGING_CATEGORY(ArchiveLog, "archive")
@@ -238,6 +240,63 @@ with zipfile.ZipFile(path) as z:
             return false;
         return !entry.split('/'_L1, Qt::SkipEmptyParts).contains(".."_L1);
     }
+
+    // Windows zips built by PowerShell's Compress-Archive store FAT directory entries with zero external attributes and
+    // backslashes. Info-ZIP's unzip creates the directories, unpacks their contents, and then chmods those directories
+    // to 0644 (no execute bit), locking Kaon out of walking or removing what it just unpacked. Other archives can also
+    // carry read-only directories. Restore owner rwx on every unpacked directory top-down, without following symlinks.
+    void ensureOwnerDirPermissions(const QString &dest, const QStringList &entries)
+    {
+        QSet<QString> unique;
+        for (const auto &raw : entries)
+        {
+            auto entry = raw;
+            entry.replace('\\'_L1, '/'_L1);
+            const bool isDirEntry = entry.endsWith('/'_L1);
+            const auto parts = entry.split('/'_L1, Qt::SkipEmptyParts);
+            const auto dirParts = isDirEntry ? parts.size() : parts.size() - 1;
+            QString rel;
+            for (qsizetype i = 0; i < dirParts; ++i)
+            {
+                const auto &part = parts.at(i);
+                if (part == "."_L1)
+                    continue;
+                rel = rel.isEmpty() ? part : rel + '/'_L1 + part;
+                unique.insert(rel);
+            }
+        }
+
+        QStringList dirs{unique.cbegin(), unique.cend()};
+        std::sort(dirs.begin(), dirs.end(), [](const QString &a, const QString &b) {
+            const auto depthA = a.count('/'_L1);
+            const auto depthB = b.count('/'_L1);
+            return depthA != depthB ? depthA < depthB : a < b;
+        });
+
+        constexpr auto needed = QFileDevice::ReadOwner | QFileDevice::WriteOwner | QFileDevice::ExeOwner;
+        const QDir base{dest};
+        QSet<QString> symlinks;
+        for (const auto &rel : std::as_const(dirs))
+        {
+            if (const auto slash = rel.lastIndexOf('/'_L1); slash > 0 && symlinks.contains(rel.left(slash)))
+            {
+                symlinks.insert(rel);
+                continue;
+            }
+            const auto path = base.filePath(rel);
+            const QFileInfo info{path};
+            if (info.isSymLink())
+            {
+                symlinks.insert(rel);
+                continue;
+            }
+            if (!info.isDir())
+                continue;
+            const auto perms = info.permissions();
+            if ((perms & needed) != needed)
+                QFile::setPermissions(path, perms | needed);
+        }
+    }
 } // namespace
 
 bool Archive::extract(const QString &archive, const QString &dest, const QStringList &members, QString *error)
@@ -302,6 +361,7 @@ bool Archive::extract(const QString &archive, const QString &dest, const QString
     }
 
     const auto result = run(with.program, arguments);
+    ensureOwnerDirPermissions(dest, listed);
     if (!succeeded(with, result))
     {
         qCWarning(ArchiveLog).noquote() << "Unpacking" << archive << "into" << dest << "failed with exit code"
