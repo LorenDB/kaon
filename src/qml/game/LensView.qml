@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Effects
+import QtQuick.Shapes
 
 import dev.lorendb.kaon
 
@@ -7,6 +9,8 @@ import dev.lorendb.kaon
 Item {
     id: lens
 
+    readonly property string artSource: lens.game ? (lens.game.heroImage !== "" ? lens.game.heroImage : lens.game.cardImage) :
+                                                    ""
     readonly property real d: Math.min(height * 0.62, width * 0.36, Math.max(80, height - infoCol.height
                                                                              - Theme.notchClearance - 42))
     readonly property real eyeTop: Math.max(14, (height - infoCol.height - Theme.notchClearance - d - 20) / 2)
@@ -43,6 +47,70 @@ Item {
         color: Theme.glass
     }
 
+    // Subtle ambient wash behind the stereo lenses so the headset optics feel illuminated from within.
+    Item {
+        anchors.fill: parent
+        visible: lens.artSource !== ""
+
+        Image {
+            id: backdropSource
+
+            anchors.fill: parent
+            asynchronous: true
+            fillMode: Image.PreserveAspectCrop
+            layer.enabled: true
+            source: lens.artSource
+            sourceSize.width: 240
+            visible: false
+        }
+
+        MultiEffect {
+            anchors.fill: parent
+            blur: 1.0
+            blurEnabled: true
+            blurMax: 64
+            opacity: 0.18
+            saturation: 0.2
+            source: backdropSource
+        }
+
+        Shape {
+            anchors.fill: parent
+            preferredRendererType: Shape.CurveRenderer
+
+            ShapePath {
+                strokeColor: "transparent"
+
+                fillGradient: RadialGradient {
+                    centerRadius: Math.max(lens.width, lens.height) * 0.62
+                    centerX: lens.width / 2
+                    centerY: lens.eyeTop + lens.d / 2
+                    focalX: lens.width / 2
+                    focalY: lens.eyeTop + lens.d / 2
+
+                    GradientStop {
+                        color: "#33050608"
+                        position: 0
+                    }
+
+                    GradientStop {
+                        color: "#ee050608"
+                        position: 0.78
+                    }
+
+                    GradientStop {
+                        color: Theme.glass
+                        position: 1
+                    }
+                }
+
+                PathSvg {
+                    path: `M 0 0 H ${lens.width} V ${lens.height} H 0 Z`
+                }
+            }
+        }
+    }
+
     MouseArea {
         acceptedButtons: Qt.AllButtons
         anchors.fill: parent
@@ -65,6 +133,7 @@ Item {
         Item {
             id: eye
 
+            readonly property real bezel: 7
             required property int index
             readonly property real side: index === 0 ? -1 : 1
             // 0 while both lenses sit on top of each other in the middle, 1 once they've split apart
@@ -100,6 +169,93 @@ Item {
                 }
             ]
 
+            // Soft drop shadow grounding each lens barrel in the visor cavity.
+            Shape {
+                id: barrelShadow
+
+                height: lens.d + 36
+                preferredRendererType: Shape.CurveRenderer
+                width: lens.d + 36
+                x: (lens.d - width) / 2
+                y: (lens.d - height) / 2 + 6
+
+                ShapePath {
+                    strokeColor: "transparent"
+
+                    fillGradient: RadialGradient {
+                        centerRadius: barrelShadow.width / 2
+                        centerX: barrelShadow.width / 2
+                        centerY: barrelShadow.height / 2
+                        focalX: barrelShadow.width / 2
+                        focalY: barrelShadow.height / 2
+
+                        GradientStop {
+                            color: "#c8000000"
+                            position: 0.72
+                        }
+
+                        GradientStop {
+                            color: "#00000000"
+                            position: 1
+                        }
+                    }
+
+                    PathAngleArc {
+                        centerX: barrelShadow.width / 2
+                        centerY: barrelShadow.height / 2
+                        radiusX: barrelShadow.width / 2
+                        radiusY: barrelShadow.height / 2
+                        sweepAngle: 360
+                    }
+                }
+            }
+
+            // Machined metallic lens bezel matching kaon.svg's #bezel.
+            Shape {
+                id: bezelRing
+
+                height: lens.d + eye.bezel * 2
+                preferredRendererType: Shape.CurveRenderer
+                width: lens.d + eye.bezel * 2
+                x: -eye.bezel
+                y: -eye.bezel
+
+                ShapePath {
+                    strokeColor: "#cc000000"
+                    strokeWidth: 1.5
+
+                    fillGradient: LinearGradient {
+                        x1: 0
+                        x2: 0
+                        y1: 0
+                        y2: bezelRing.height
+
+                        GradientStop {
+                            color: "#5a626f"
+                            position: 0
+                        }
+
+                        GradientStop {
+                            color: "#23272e"
+                            position: 0.45
+                        }
+
+                        GradientStop {
+                            color: "#0c0d10"
+                            position: 1
+                        }
+                    }
+
+                    PathAngleArc {
+                        centerX: bezelRing.width / 2
+                        centerY: bezelRing.height / 2
+                        radiusX: bezelRing.width / 2 - 1
+                        radiusY: bezelRing.height / 2 - 1
+                        sweepAngle: 360
+                    }
+                }
+            }
+
             RoundedImage {
                 anchors.fill: parent
                 // stereo disparity plus the parallax shift from the pointer
@@ -107,17 +263,143 @@ Item {
                 contentOffsetY: -lens.py * lens.d * 0.05
                 contentScale: 1.22
                 radius: lens.d / 2
-                source: lens.game ? (lens.game.heroImage !== "" ? lens.game.heroImage : lens.game.cardImage) : ""
+                source: lens.artSource
                 sourceSize.width: 1600
             }
 
-            Rectangle {
+            // Convex optical shading, faint Fresnel rings, and moving glass specular reflection (echoing kaon.svg).
+            Shape {
+                id: optics
+
                 anchors.fill: parent
-                anchors.margins: -5
-                border.color: Theme.glassLine
-                border.width: 2
-                color: "transparent"
-                radius: width / 2
+                preferredRendererType: Shape.CurveRenderer
+
+                // Curvature vignette around the edge of the glass.
+                ShapePath {
+                    strokeColor: "transparent"
+
+                    fillGradient: RadialGradient {
+                        centerRadius: optics.width / 2
+                        centerX: optics.width * 0.46
+                        centerY: optics.height * 0.44
+                        focalX: optics.width * 0.46
+                        focalY: optics.height * 0.44
+
+                        GradientStop {
+                            color: "#00050608"
+                            position: 0
+                        }
+
+                        GradientStop {
+                            color: "#28050608"
+                            position: 0.7
+                        }
+
+                        GradientStop {
+                            color: "#96050608"
+                            position: 1
+                        }
+                    }
+
+                    PathAngleArc {
+                        centerX: optics.width / 2
+                        centerY: optics.height / 2
+                        radiusX: optics.width / 2
+                        radiusY: optics.height / 2
+                        sweepAngle: 360
+                    }
+                }
+
+                // Concentric Fresnel ridges.
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: "#14a8bed4"
+                    strokeWidth: 1
+
+                    PathAngleArc {
+                        centerX: optics.width / 2
+                        centerY: optics.height / 2
+                        radiusX: optics.width * 0.16
+                        radiusY: optics.height * 0.16
+                        sweepAngle: 360
+                    }
+                }
+
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: "#12a8bed4"
+                    strokeWidth: 1
+
+                    PathAngleArc {
+                        centerX: optics.width / 2
+                        centerY: optics.height / 2
+                        radiusX: optics.width * 0.25
+                        radiusY: optics.height * 0.25
+                        sweepAngle: 360
+                    }
+                }
+
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: "#10a8bed4"
+                    strokeWidth: 1
+
+                    PathAngleArc {
+                        centerX: optics.width / 2
+                        centerY: optics.height / 2
+                        radiusX: optics.width * 0.34
+                        radiusY: optics.height * 0.34
+                        sweepAngle: 360
+                    }
+                }
+
+                ShapePath {
+                    fillColor: "transparent"
+                    strokeColor: "#0ea8bed4"
+                    strokeWidth: 1
+
+                    PathAngleArc {
+                        centerX: optics.width / 2
+                        centerY: optics.height / 2
+                        radiusX: optics.width * 0.43
+                        radiusY: optics.height * 0.43
+                        sweepAngle: 360
+                    }
+                }
+
+                // Curved glass specular highlight arc that shifts gently opposite the pointer.
+                ShapePath {
+                    capStyle: ShapePath.RoundCap
+                    fillColor: "transparent"
+                    strokeColor: "#48ffffff"
+                    strokeWidth: Math.max(2.5, optics.width * 0.022)
+
+                    PathAngleArc {
+                        centerX: optics.width / 2 - lens.px * 4
+                        centerY: optics.height / 2 - lens.py * 3
+                        radiusX: optics.width * 0.37
+                        radiusY: optics.height * 0.37
+                        startAngle: -162
+                        sweepAngle: 42
+                    }
+                }
+
+                // Subtle emerald rim reflection on the lower-right inner edge.
+                ShapePath {
+                    capStyle: ShapePath.RoundCap
+                    fillColor: "transparent"
+                    strokeColor: "#284ef08c"
+                    strokeWidth: Math.max(1.5, optics.width * 0.012)
+
+                    PathAngleArc {
+                        centerX: optics.width / 2 + lens.px * 3
+                        centerY: optics.height / 2 + lens.py * 2
+                        radiusX: optics.width * 0.4
+                        radiusY: optics.height * 0.4
+                        startAngle: 22
+                        sweepAngle: 34
+                    }
+                }
             }
         }
     }
@@ -192,10 +474,9 @@ Item {
                         return name + " is injecting into " + title + ". Put your headset on.";
                     }
                     if (Launcher.mod && Launcher.mod.settingsGroup === "uevr-afw") {
-                        const lead = lens.game && lens.game.canLaunch ? ("Pick " + title + " in " + name
-                                                                       + "'s window and inject.") :
-                                                                       ("Start " + title + ", then pick it in " + name
-                                                                        + "'s window and inject.");
+                        const lead = lens.game && lens.game.canLaunch ? ("Pick " + title + " in " + name + "'s window and inject.") :
+                                                                        ("Start " + title + ", then pick it in " + name
+                                                                         + "'s window and inject.");
                         return lead
                                 + " In the UEVR menu, set Rendering Method to Alternate Frame Warping and enable Ghosting Fix"
                                 + (Launcher.mod.currentRelease && Launcher.mod.currentRelease.name.toLowerCase().indexOf(
