@@ -20,47 +20,8 @@ Popup {
     padding: 6
     width: 240
 
-    enter: Transition {
-        ParallelAnimation {
-            NumberAnimation {
-                property: "opacity"
-                from: 0
-                to: 1
-                duration: Theme.durationFast
-                easing.type: Theme.easeOut
-            }
-            NumberAnimation {
-                property: "scale"
-                from: 0.96
-                to: 1
-                duration: Theme.durationMed
-                easing.type: Theme.easeOut
-            }
-        }
-    }
-    exit: Transition {
-        ParallelAnimation {
-            NumberAnimation {
-                property: "opacity"
-                from: 1
-                to: 0
-                duration: Theme.durationFast
-                easing.type: Theme.easeIn
-            }
-            NumberAnimation {
-                property: "scale"
-                from: 1
-                to: 0.98
-                duration: Theme.durationFast
-                easing.type: Theme.easeIn
-            }
-        }
-    }
-
-    background: Rectangle {
-        border.color: Theme.glassLine
-        border.width: 1.5
-        color: Theme.glassPanel
+    background: GlassSurface {
+        elevated: true
         radius: 16
     }
     contentItem: Column {
@@ -132,6 +93,44 @@ Popup {
 
                     onClicked: row.trigger()
                 }
+            }
+        }
+    }
+    enter: Transition {
+        ParallelAnimation {
+            NumberAnimation {
+                duration: Theme.durationFast
+                easing.type: Theme.easeOut
+                from: 0
+                property: "opacity"
+                to: 1
+            }
+
+            NumberAnimation {
+                duration: Theme.durationMed
+                easing.type: Theme.easeOut
+                from: 0.96
+                property: "scale"
+                to: 1
+            }
+        }
+    }
+    exit: Transition {
+        ParallelAnimation {
+            NumberAnimation {
+                duration: Theme.durationFast
+                easing.type: Theme.easeIn
+                from: 1
+                property: "opacity"
+                to: 0
+            }
+
+            NumberAnimation {
+                duration: Theme.durationFast
+                easing.type: Theme.easeIn
+                from: 1
+                property: "scale"
+                to: 0.98
             }
         }
     }

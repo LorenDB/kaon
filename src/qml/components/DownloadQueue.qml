@@ -18,10 +18,8 @@ Popup {
     padding: 14
     width: 380
 
-    background: Rectangle {
-        border.color: Theme.glassLine
-        border.width: 1.5
-        color: Theme.glassPanel
+    background: GlassSurface {
+        elevated: true
         radius: 18
     }
     contentItem: Column {

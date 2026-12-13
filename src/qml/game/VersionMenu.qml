@@ -146,10 +146,8 @@ Item {
         x: picker.width - width
         y: picker.height + 6
 
-        background: Rectangle {
-            border.color: Theme.glassLine
-            border.width: 1.5
-            color: Theme.glassPanel
+        background: GlassSurface {
+            elevated: true
             radius: 18
         }
         contentItem: Flickable {

@@ -23,14 +23,43 @@ Item {
     Item {
         id: cover
 
+        readonly property color groupLed: Theme.led(card.group)
+
         height: card.cardWidth * 1.5
         scale: card.hot ? 1.03 : 1
         width: card.cardWidth
+        y: card.hot ? -2 : 0
 
         Behavior on scale {
             NumberAnimation {
                 duration: Theme.durationFast
                 easing.type: Theme.easeOut
+            }
+        }
+        Behavior on y {
+            NumberAnimation {
+                duration: Theme.durationFast
+                easing.type: Theme.easeOut
+            }
+        }
+
+        // Soft status-tinted hover/focus aura behind the cover.
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: -3
+            border.color: card.activeFocus ? Qt.rgba(Theme.ledBlue.r, Theme.ledBlue.g, Theme.ledBlue.b, 0.32) : Qt.rgba(
+                                                 cover.groupLed.r, cover.groupLed.g, cover.groupLed.b, card.group === "none"
+                                                 ? 0.16 : 0.24)
+            border.width: 5
+            color: "transparent"
+            opacity: card.hot ? 1 : 0
+            radius: 17
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Theme.durationFast
+                    easing.type: Theme.easeOut
+                }
             }
         }
 
@@ -61,6 +90,21 @@ Item {
             sourceSize.width: 300
         }
 
+        // Faint translucent glass rim so dark cover art stays cleanly defined against the black visor.
+        Rectangle {
+            anchors.fill: parent
+            border.color: card.hot ? "#30ffffff" : Theme.glassHairline
+            border.width: 1
+            color: "transparent"
+            radius: 14
+
+            Behavior on border.color {
+                ColorAnimation {
+                    duration: Theme.durationFast
+                }
+            }
+        }
+
         Row {
             anchors.left: parent.left
             anchors.margins: 8
@@ -75,7 +119,9 @@ Item {
                 Rectangle {
                     required property string modelData
 
-                    color: "#d9050608"
+                    border.color: "#28ffffff"
+                    border.width: 1
+                    color: "#cc090b0f"
                     height: 20
                     radius: 10
                     width: tagText.implicitWidth + 14
@@ -98,18 +144,32 @@ Item {
             border.color: card.activeFocus ? Theme.ledBlue : Theme.glassText
             border.width: 2
             color: "transparent"
+            opacity: card.hot ? 1 : 0
             radius: 18
-            visible: card.hot
+
+            Behavior on opacity {
+                NumberAnimation {
+                    duration: Theme.durationFast
+                    easing.type: Theme.easeOut
+                }
+            }
         }
     }
 
     VText {
+        color: card.hot ? "#ffffff" : Theme.glassText
         elide: Text.ElideRight
         font.pixelSize: 13
         font.weight: Font.Bold
         text: card.game ? card.game.name : ""
         width: parent.width
         y: cover.height + 10
+
+        Behavior on color {
+            ColorAnimation {
+                duration: Theme.durationFast
+            }
+        }
     }
 
     Row {

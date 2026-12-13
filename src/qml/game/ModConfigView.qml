@@ -322,11 +322,9 @@ Item {
             }
         }
 
-        Rectangle {
+        GlassSurface {
             anchors.fill: parent
-            border.color: Theme.glassLine
-            border.width: 1
-            color: Theme.glassPanel
+            elevated: true
             radius: 16
         }
 

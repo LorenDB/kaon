@@ -207,7 +207,9 @@ Item {
                     Rectangle {
                         required property string modelData
 
-                        color: "#d9050608"
+                        border.color: "#28ffffff"
+                        border.width: 1
+                        color: "#cc090b0f"
                         height: 20
                         radius: 10
                         width: tagText.implicitWidth + 14
@@ -314,10 +316,7 @@ Item {
                     visible: view.game !== null && view.game.id === "440000" && view.game.store === Game.Steam
                     width: parent.width
 
-                    Rectangle {
-                        border.color: Theme.glassLine
-                        border.width: 1.5
-                        color: Theme.glassPanel
+                    GlassSurface {
                         height: p2ceCol.height + 24
                         radius: 16
                         width: parent.width
@@ -369,10 +368,7 @@ Item {
 
                 // Like the list on the Mods page: one panel, one line per check. A check that passed stays quiet.
                 // One that needs something opens for its explanation and the button that deals with it.
-                Rectangle {
-                    border.color: Theme.glassLine
-                    border.width: 1.5
-                    color: Theme.glassPanel
+                GlassSurface {
                     height: rows.height
                     radius: 16
                     visible: checklistRepeater.count > 0
@@ -492,13 +488,14 @@ Item {
                                                 if (action === "uninstall" || action === "repair") {
                                                     const name = row.modelData.title;
                                                     // Other mods in the game that stop working without this one
-                                                    const needed = targetGame ? GameStatus.uninstallWarning(targetGame, key) : "";
+                                                    const needed = targetGame ? GameStatus.uninstallWarning(targetGame, key) :
+                                                                                "";
                                                     const verb = action === "repair" ? "Remove" : "Uninstall";
                                                     Nav.confirm(action === "repair" ? "Remove " + name + " from this game?" :
                                                                                       "Uninstall " + name
-                                                                                      + " from this game?",
-                                                                needed !== "" ? needed + " You can install it again." :
-                                                                                "This takes it off this game. You can install it again.",
+                                                                                      + " from this game?", needed !== ""
+                                                                ? needed + " You can install it again." :
+                                                                  "This takes it off this game. You can install it again.",
                                                                 needed !== "" ? verb + " anyway" : verb, () => {
                                                                     if (targetGame)
                                                                         GameStatus.runStep(targetGame, key, true);
@@ -691,10 +688,7 @@ Item {
     Component {
         id: modCard
 
-        Rectangle {
-            border.color: Theme.glassLine
-            border.width: 1.5
-            color: Theme.glassPanel
+        GlassSurface {
             height: modCol.height + 26
             radius: 16
 
@@ -857,7 +851,8 @@ Item {
                             return "";
                         return view.cardMod.profileBackupFolder(view.game);
                     }
-                    readonly property bool bundled: GameStatus.revision >= 0 && view.cardMod !== null && view.cardMod.hasBundledProfile()
+                    readonly property bool bundled: GameStatus.revision >= 0 && view.cardMod !== null
+                                                    && view.cardMod.hasBundledProfile()
                     readonly property string profileHold: {
                         if (GameStatus.revision < 0 || !view.cardMod || !view.cardMod.supportsProfiles || !view.game)
                             return "";
@@ -929,9 +924,9 @@ Item {
                                                          + tags + ")." :
                                                          "No profile installed. The community catalog has profiles for this game.";
                                 }
-                                return profileSection.bundled
-                                        ? "No profile installed. This version includes a " + view.cardMod.name + " profile." :
-                                          "No profile installed. Pick a profile ZIP to import it for this game.";
+                                return profileSection.bundled ? "No profile installed. This version includes a "
+                                                                + view.cardMod.name + " profile." :
+                                                                "No profile installed. Pick a profile ZIP to import it for this game.";
                             }
                             if (profileSection.bundled)
                                 return "Profile installed (" + profileSection.profileName
@@ -985,8 +980,8 @@ Item {
                             onClicked: {
                                 profileExporter.targetGame = view.game;
                                 profileExporter.targetMod = view.cardMod;
-                                profileExporter.selectedFile = profileExporter.currentFolder + "/" + profileSection.profileName
-                                        + ".zip";
+                                profileExporter.selectedFile = profileExporter.currentFolder + "/"
+                                        + profileSection.profileName + ".zip";
                                 profileExporter.open();
                             }
                         }
@@ -1002,8 +997,8 @@ Item {
                                 if (!targetGame || !targetMod)
                                     return;
                                 Nav.confirm("Remove the profile for " + targetGame.name + "?",
-                                            "This deletes the profile from the game. Kaon keeps a copy in Backups.",
-                                            "Remove", () => {
+                                            "This deletes the profile from the game. Kaon keeps a copy in Backups.", "Remove",
+                                            () => {
                                                 const err = targetMod.removeProfile(targetGame);
                                                 if (err !== "")
                                                     Nav.notify(err, "fail");
@@ -1222,8 +1217,8 @@ Item {
                                     const targetMod = view.cardMod;
                                     if (!targetGame || !targetMod)
                                         return;
-                                    Nav.confirm("Remove " + pluginName + "?",
-                                                "This deletes the plugin from this game.", "Remove", () => {
+                                    Nav.confirm("Remove " + pluginName + "?", "This deletes the plugin from this game.",
+                                                "Remove", () => {
                                                     const err = targetMod.removePlugin(targetGame, pluginName);
                                                     if (err !== "")
                                                         Nav.notify(err, "fail");

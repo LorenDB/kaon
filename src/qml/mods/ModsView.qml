@@ -15,7 +15,6 @@ Flickable {
     // settingsGroup of the mod whose line is open, or empty
     property string openMod: ""
     property int popupEpoch: 0
-    readonly property bool shown: parent !== null && parent.visible
     readonly property var sections: {
         const all = GameStatus.allMods();
         const universal = all.filter(mod => mod.providesVr && !mod.gameSpecific && !mod.optional);
@@ -83,6 +82,7 @@ Flickable {
                     }
                 ].filter(section => view.modCount(section) > 0);
     }
+    readonly property bool shown: parent !== null && parent.visible
     readonly property bool wide: width > 720
 
     // Game-specific mods can be limited to games in the library. Anything else is always listed.
@@ -286,10 +286,7 @@ Flickable {
                     }
                 }
 
-                Rectangle {
-                    border.color: Theme.glassLine
-                    border.width: 1.5
-                    color: Theme.glassPanel
+                GlassSurface {
                     height: groupsCol.height
                     radius: 16
                     visible: section.open
@@ -358,7 +355,11 @@ Flickable {
                                                                                      []
                                         readonly property int stored: modelData.downloadedCount
                                         readonly property ModRelease updateTo: newer ?? (outdated.length > 0
-                                                                                          ? modelData.newestRelease : null)
+                                                                                         ? modelData.newestRelease : null)
+
+                                        function toggle() {
+                                            view.openMod = open ? "" : modelData.settingsGroup;
+                                        }
 
                                         // What Update does, e.g. "UUVR 0.4.1 is out. Update installs it over the older
                                         // version in Stray and Tanuki Sunset."
@@ -368,19 +369,14 @@ Flickable {
                                             const title = modelData.releaseTitle(updateTo);
                                             const names = outdated.map(game => game.name);
                                             const games = names.length <= 1 ? names.join("") : names.slice(0, -1).join(", ")
-                                                                                               + " and " + names[names.length
-                                                                                                                 - 1];
+                                                                              + " and " + names[names.length - 1];
                                             if (!newer)
-                                                return games + (names.length === 1 ? " has" : " have") + " an older version. "
-                                                        + "Update installs " + title + " there.";
+                                                return games + (names.length === 1 ? " has" : " have")
+                                                        + " an older version. " + "Update installs " + title + " there.";
                                             if (names.length > 0)
                                                 return title + " is out. Update installs it over the older version in "
                                                         + games + ", and new installs use it.";
                                             return title + " is out. Update downloads it and switches to it.";
-                                        }
-
-                                        function toggle() {
-                                            view.openMod = open ? "" : modelData.settingsGroup;
                                         }
 
                                         height: 54 + (open ? details.height + 16 : 0)

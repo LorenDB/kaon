@@ -7,7 +7,8 @@ import dev.lorendb.kaon
 Popup {
     id: pop
 
-    readonly property bool manyStores: [Steam.count, Heroic.count, Epic.count, Itch.count, CustomGames.count].filter(c => c > 0).length
+    readonly property bool manyStores: [Steam.count, Heroic.count, Epic.count, Itch.count, CustomGames.count].filter(c => c
+                                                                                                                          > 0).length
     > 1
 
     function focusFirst() {
@@ -30,10 +31,8 @@ Popup {
     padding: 16
     width: 330
 
-    background: Rectangle {
-        border.color: Theme.glassLine
-        border.width: 1.5
-        color: Theme.glassPanel
+    background: GlassSurface {
+        elevated: true
         radius: 18
     }
     contentItem: Flickable {

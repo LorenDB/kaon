@@ -39,6 +39,7 @@ qt_add_qml_module(kaon
         qml/components/GlassDialog.qml
         qml/components/GlassMenu.qml
         qml/components/GlassScrollBar.qml
+        qml/components/GlassSurface.qml
         qml/components/Icon.qml
         qml/components/KeyCombo.qml
         qml/components/LaunchOptions.qml
