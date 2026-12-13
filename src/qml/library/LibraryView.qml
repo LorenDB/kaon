@@ -364,6 +364,42 @@ Item {
                                view.heldY = contentY
     }
 
+    // Subtle hairline and soft fade under the filter bar once the grid has scrolled.
+    Item {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: topBar.bottom
+        enabled: false
+        height: 20
+        opacity: Math.min(1, Math.max(0, (list.contentY - list.originY) / 18))
+        visible: opacity > 0.01
+        z: 1
+
+        Rectangle {
+            anchors.fill: parent
+
+            gradient: Gradient {
+                GradientStop {
+                    color: Theme.glass
+                    position: 0
+                }
+
+                GradientStop {
+                    color: "#00050608"
+                    position: 1
+                }
+            }
+        }
+
+        Rectangle {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            color: Theme.glassHairline
+            height: 1
+        }
+    }
+
     Column {
         id: emptyState
 

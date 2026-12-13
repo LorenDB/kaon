@@ -25,9 +25,16 @@ Item {
 
     Rectangle {
         anchors.fill: parent
+        border.color: sw.checked ? "#38ffffff" : (sw.shellStyle ? Theme.shellLine : Theme.glassHairline)
+        border.width: 1
         color: sw.checked ? Theme.ledGreen : sw.shellStyle ? Theme.shellLine : Theme.glassLine
         radius: height / 2
 
+        Behavior on border.color {
+            ColorAnimation {
+                duration: Theme.durationFast
+            }
+        }
         Behavior on color {
             ColorAnimation {
                 duration: Theme.durationFast
@@ -35,6 +42,8 @@ Item {
         }
 
         Rectangle {
+            border.color: sw.checked ? "#40000000" : "#22ffffff"
+            border.width: 1
             color: sw.checked ? Theme.glass : sw.shellStyle ? Theme.inkMuted : Theme.glassMuted
             height: parent.height - 6
             radius: height / 2
@@ -42,6 +51,11 @@ Item {
             x: sw.checked ? parent.width - width - 3 : 3
             y: 3
 
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.durationFast
+                }
+            }
             Behavior on x {
                 NumberAnimation {
                     duration: Theme.durationFast

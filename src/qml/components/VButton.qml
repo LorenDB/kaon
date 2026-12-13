@@ -6,12 +6,12 @@ import dev.lorendb.kaon
 Item {
     id: b
 
+    // Destructive confirm: red fill, light text. Takes priority over solid's white pill.
+    property bool danger: false
     readonly property bool hovered: mouse.containsMouse
     property string icon
     // No outline until the pointer is on it, for an action that should stay out of the way
     property bool quiet: false
-    // Destructive confirm: red fill, light text. Takes priority over solid's white pill.
-    property bool danger: false
     property bool shellStyle: false
     property bool small: false
     property bool solid: false
@@ -45,20 +45,77 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        border.color: b.danger || b.solid || (b.quiet && !mouse.containsMouse && !b.activeFocus) ? "transparent" : (!b.shellStyle ? (
-                                                                                                                            mouse.containsMouse
-                                                                                                                            ? Theme.glassMuted :
-                                                                                                                              Theme.glassLine) :
-                                                                                                                        (mouse.containsMouse
-                                                                                                                         ? Theme.inkMuted :
-                                                                                                                           Theme.shellLine))
-        border.width: 1.5
-        color: b.danger ? (mouse.containsMouse ? "#ff6e66" : Theme.ledRed) : b.solid ? (!b.shellStyle ? (mouse.containsMouse ? "#ffffff" : Theme.glassText) : (mouse.containsMouse
-                                                                                                 ? "#2a2d33" : Theme.ink)) : (
-                             !b.shellStyle ? (mouse.containsMouse ? Theme.glassRaised : "transparent") : (mouse.containsMouse
-                                                                                                          ? Theme.shellDeep :
-                                                                                                            "transparent"))
+        border.color: b.danger || b.solid || (b.quiet && !mouse.containsMouse && !b.activeFocus) ? "transparent" : (
+                                                                                                       !b.shellStyle ? (
+                                                                                                                           mouse.containsMouse
+                                                                                                                           ? Theme.glassMuted :
+                                                                                                                             Theme.glassLine) :
+                                                                                                                       (mouse.containsMouse
+                                                                                                                        ? Theme.inkMuted :
+                                                                                                                          Theme.shellLine))
+        border.width: 1
+        color: b.danger ? (mouse.containsMouse ? "#ff6e66" : Theme.ledRed) : b.solid ? (!b.shellStyle ? (mouse.containsMouse
+                                                                                                         ? "#ffffff" :
+                                                                                                           Theme.glassText) :
+                                                                                                        (mouse.containsMouse
+                                                                                                         ? "#2a2d33" :
+                                                                                                           Theme.ink)) : (
+                                                                                           !b.shellStyle ? (
+                                                                                                               mouse.containsMouse
+                                                                                                               ? Theme.glassRaised :
+                                                                                                                 (b.quiet
+                                                                                                                  ? "transparent" :
+                                                                                                                    Theme.glassPanel)) :
+                                                                                                           (mouse.containsMouse
+                                                                                                            ? Theme.shellDeep :
+                                                                                                              (b.quiet
+                                                                                                               ? "transparent" :
+                                                                                                                 (Theme.dark
+                                                                                                                  ? "#0affffff" :
+                                                                                                                    "#38ffffff"))))
         radius: height / 2
+
+        Behavior on border.color {
+            ColorAnimation {
+                duration: Theme.durationFast
+            }
+        }
+        Behavior on color {
+            ColorAnimation {
+                duration: Theme.durationFast
+            }
+        }
+
+        // Subtle top-edge catch-light on non-quiet pills for tactile depth.
+        Rectangle {
+            anchors.left: parent.left
+            anchors.leftMargin: parent.radius * 0.6
+            anchors.right: parent.right
+            anchors.rightMargin: parent.radius * 0.6
+            anchors.top: parent.top
+            anchors.topMargin: 1
+            height: 1
+            visible: !b.quiet
+
+            gradient: Gradient {
+                orientation: Gradient.Horizontal
+
+                GradientStop {
+                    color: "#00ffffff"
+                    position: 0
+                }
+
+                GradientStop {
+                    color: b.danger || b.solid ? "#55ffffff" : (b.shellStyle ? Theme.shellHighlight : Theme.glassHairline)
+                    position: 0.5
+                }
+
+                GradientStop {
+                    color: "#00ffffff"
+                    position: 1
+                }
+            }
+        }
     }
 
     Rectangle {
@@ -88,12 +145,11 @@ Item {
             id: label
 
             anchors.verticalCenter: parent.verticalCenter
-            color: b.danger ? Theme.glassText : b.solid ? (!b.shellStyle ? Theme.glass : Theme.shell) : b.quiet && !mouse.containsMouse ? (!b.shellStyle
-                                                                                                              ? Theme.glassMuted :
-                                                                                                                Theme.inkMuted) :
-                                                                                                             (!b.shellStyle
-                                                                                                              ? Theme.glassText :
-                                                                                                                Theme.ink)
+            color: b.danger ? Theme.glassText : b.solid ? (!b.shellStyle ? Theme.glass : Theme.shell) : b.quiet &&
+                                                          !mouse.containsMouse ? (!b.shellStyle ? Theme.glassMuted :
+                                                                                                  Theme.inkMuted) : (
+                                                                                     !b.shellStyle ? Theme.glassText :
+                                                                                                     Theme.ink)
             font.pixelSize: b.small ? 13 : 14
             font.weight: Font.Bold
             text: b.text

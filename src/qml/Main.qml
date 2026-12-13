@@ -449,87 +449,152 @@ ApplicationWindow {
                 width: 14
             }
 
-            Repeater {
-                model: [
-                    {
-                        "id": "library",
-                        "label": "Games"
-                    },
-                    {
-                        "id": "mods",
-                        "label": "Mods"
-                    },
-                    {
-                        "id": "settings",
-                        "label": "Settings"
-                    }
-                ]
+            // Tab strip with a sliding active pill.
+            Item {
+                id: tabStrip
 
-                Item {
-                    id: tab
+                readonly property int activeIndex: Nav.view === "mods" ? 1 : (Nav.view === "settings" || (Nav.view === "addGame"
+                                                                                                          && Nav.addGameFrom
+                                                                                                          === "settings"))
+                                                                         ? 2 : 0
+                readonly property Item activeTab: activeIndex < tabRep.count ? tabRep.itemAt(activeIndex) : null
+                property bool animatePill: false
 
-                    // A page opened from a tab keeps that tab lit: a game is still Games
-                    readonly property bool active: modelData.id === "library" ? (Nav.view === "library" || Nav.view
-                                                                                 === "game" || Nav.view === "modConfig" || (
-                                                                                     Nav.view === "addGame"
-                                                                                     && Nav.addGameFrom !== "settings")) :
-                                                                                Nav.view === modelData.id || (modelData.id
-                                                                                                              === "settings"
-                                                                                                              && Nav.view
-                                                                                                              === "addGame"
-                                                                                                              && Nav.addGameFrom
-                                                                                                              === "settings")
-                    required property var modelData
+                anchors.verticalCenter: parent.verticalCenter
+                height: 32
+                width: tabRow.implicitWidth
 
-                    activeFocusOnTab: true
-                    anchors.verticalCenter: parent.verticalCenter
+                Component.onCompleted: Qt.callLater(() => tabStrip.animatePill = true)
+
+                Rectangle {
+                    color: Theme.ink
                     height: 32
-                    width: tabText.implicitWidth + 28
+                    radius: height / 2
+                    visible: tabStrip.activeTab !== null
+                    width: tabStrip.activeTab ? tabStrip.activeTab.width : 0
+                    x: tabStrip.activeTab ? tabStrip.activeTab.x : 0
 
-                    Keys.onEnterPressed: Nav.view = modelData.id
-                    Keys.onReturnPressed: Nav.view = modelData.id
-                    Keys.onSpacePressed: Nav.view = modelData.id
-
-                    Rectangle {
-                        anchors.fill: parent
-                        color: tab.active ? Theme.ink : tabMouse.containsMouse ? Theme.shellDeep : "transparent"
-                        radius: height / 2
-
-                        Behavior on color {
-                            ColorAnimation {
-                                duration: Theme.durationFast
-                            }
+                    Behavior on color {
+                        ColorAnimation {
+                            duration: Theme.durationMed
                         }
                     }
+                    Behavior on width {
+                        enabled: tabStrip.animatePill
 
-                    Rectangle {
-                        anchors.fill: parent
-                        anchors.margins: -4
-                        border.color: Theme.ledBlue
-                        border.width: 2
-                        color: "transparent"
-                        radius: height / 2
-                        visible: tab.activeFocus
+                        NumberAnimation {
+                            duration: Theme.durationFast
+                            easing.type: Theme.easeOut
+                        }
                     }
+                    Behavior on x {
+                        enabled: tabStrip.animatePill
 
-                    VText {
-                        id: tabText
-
-                        anchors.centerIn: parent
-                        color: tab.active ? Theme.shell : Theme.ink
-                        font.pixelSize: 13
-                        font.weight: Font.Bold
-                        text: tab.modelData.label
+                        NumberAnimation {
+                            duration: Theme.durationFast
+                            easing.type: Theme.easeOut
+                        }
                     }
+                }
 
-                    MouseArea {
-                        id: tabMouse
+                Row {
+                    id: tabRow
 
-                        anchors.fill: parent
-                        cursorShape: Qt.PointingHandCursor
-                        hoverEnabled: true
+                    height: parent.height
+                    spacing: 4
 
-                        onClicked: Nav.view = tab.modelData.id
+                    Repeater {
+                        id: tabRep
+
+                        model: [
+                            {
+                                "id": "library",
+                                "label": "Games"
+                            },
+                            {
+                                "id": "mods",
+                                "label": "Mods"
+                            },
+                            {
+                                "id": "settings",
+                                "label": "Settings"
+                            }
+                        ]
+
+                        Item {
+                            id: tab
+
+                            // A page opened from a tab keeps that tab lit: a game is still Games
+                            readonly property bool active: modelData.id === "library" ? (Nav.view === "library" || Nav.view
+                                                                                         === "game" || Nav.view
+                                                                                         === "modConfig" || (Nav.view
+                                                                                                             === "addGame"
+                                                                                                             && Nav.addGameFrom
+                                                                                                             !== "settings")) :
+                                                                                        Nav.view === modelData.id || (
+                                                                                            modelData.id === "settings"
+                                                                                            && Nav.view === "addGame"
+                                                                                            && Nav.addGameFrom
+                                                                                            === "settings")
+                            required property var modelData
+
+                            activeFocusOnTab: true
+                            anchors.verticalCenter: parent.verticalCenter
+                            height: 32
+                            width: tabText.implicitWidth + 28
+
+                            Keys.onEnterPressed: Nav.view = modelData.id
+                            Keys.onReturnPressed: Nav.view = modelData.id
+                            Keys.onSpacePressed: Nav.view = modelData.id
+
+                            Rectangle {
+                                anchors.fill: parent
+                                color: !tab.active && tabMouse.containsMouse ? Theme.shellDeep : "transparent"
+                                radius: height / 2
+
+                                Behavior on color {
+                                    ColorAnimation {
+                                        duration: Theme.durationFast
+                                    }
+                                }
+                            }
+
+                            Rectangle {
+                                anchors.fill: parent
+                                anchors.margins: -4
+                                border.color: Theme.ledBlue
+                                border.width: 2
+                                color: "transparent"
+                                radius: height / 2
+                                visible: tab.activeFocus
+                            }
+
+                            VText {
+                                id: tabText
+
+                                anchors.centerIn: parent
+                                color: tab.active ? Theme.shell : Theme.ink
+                                font.pixelSize: 13
+                                font.weight: Font.Bold
+                                text: tab.modelData.label
+
+                                Behavior on color {
+                                    ColorAnimation {
+                                        duration: Theme.durationFast
+                                    }
+                                }
+                            }
+
+                            MouseArea {
+                                id: tabMouse
+
+                                anchors.fill: parent
+                                cursorShape: Qt.PointingHandCursor
+                                hoverEnabled: true
+
+                                onClicked: Nav.view = tab.modelData.id
+                            }
+                        }
                     }
                 }
             }
@@ -539,19 +604,48 @@ ApplicationWindow {
             anchors.right: parent.right
             anchors.rightMargin: Theme.side + 10
             anchors.verticalCenter: parent.verticalCenter
-            border.color: search.activeFocus ? Theme.ink : "transparent"
-            border.width: 1.5
-            color: Theme.shellDeep
+            border.color: search.activeFocus ? Theme.ink : Theme.shellLine
+            border.width: search.activeFocus ? 1.5 : 1
+            color: Theme.dark ? "#1b1d22" : Theme.shellDeep
             height: 34
             opacity: Nav.view === "library" ? 1 : 0
             radius: 17
             visible: opacity > 0.01
             width: Math.min(300, root.width * 0.28)
 
+            Behavior on border.color {
+                ColorAnimation {
+                    duration: Theme.durationFast
+                }
+            }
+            Behavior on color {
+                ColorAnimation {
+                    duration: Theme.durationMed
+                }
+            }
             Behavior on opacity {
                 NumberAnimation {
                     duration: Theme.durationFast
                     easing.type: Theme.easeOut
+                }
+            }
+
+            // Subtle lower catch-light so the search pill reads as recessed into the shell strap.
+            Rectangle {
+                anchors.bottom: parent.bottom
+                anchors.bottomMargin: -1
+                anchors.left: parent.left
+                anchors.leftMargin: 16
+                anchors.right: parent.right
+                anchors.rightMargin: 16
+                color: Theme.shellHighlight
+                height: 1
+                opacity: search.activeFocus ? 0 : 0.7
+
+                Behavior on opacity {
+                    NumberAnimation {
+                        duration: Theme.durationFast
+                    }
                 }
             }
 

@@ -6,19 +6,28 @@ import dev.lorendb.kaon
 Item {
     id: chip
 
-    property bool checked: false
-    property int count: -1
     // Amber LED while something non-default is applied, even when the chip itself is unchecked
     property bool attention: false
+    property bool checked: false
+    property int count: -1
     property color led: Theme.ledOff
     property bool showLed: true
     property string text
+    readonly property bool tintedLed: checked && showLed && led !== Theme.ledOff
 
     signal toggled
 
     activeFocusOnTab: true
     implicitHeight: 32
     implicitWidth: row.implicitWidth + 26
+    scale: mouse.pressed ? 0.97 : 1
+
+    Behavior on scale {
+        NumberAnimation {
+            duration: Theme.durationPress
+            easing.type: Theme.easeOut
+        }
+    }
 
     Keys.onEnterPressed: toggled()
     Keys.onReturnPressed: toggled()
@@ -26,17 +35,23 @@ Item {
 
     Rectangle {
         anchors.fill: parent
-        border.color: chip.checked ? "transparent" : (mouse.containsMouse ? Theme.glassMuted : Theme.glassLine)
-        border.width: 1.5
-        color: chip.checked ? Theme.glassRaised : "transparent"
+        border.color: chip.tintedLed ? Qt.rgba(chip.led.r, chip.led.g, chip.led.b, mouse.containsMouse ? 0.48 : 0.32) : chip.checked
+                                       ? (mouse.containsMouse ? Theme.glassRimTop : Theme.glassHairline) : (
+                                             mouse.containsMouse ? Theme.glassMuted : Theme.glassLine)
+        border.width: 1
+        color: chip.tintedLed ? Qt.tint(Theme.glassRaised, Qt.rgba(chip.led.r, chip.led.g, chip.led.b, mouse.containsMouse ? 0.16 :
+                                                                                                                             0.11)) : chip.checked
+                                ? (mouse.containsMouse ? "#232730" : Theme.glassRaised) : (mouse.containsMouse
+                                                                                           ? Theme.glassHover :
+                                                                                             "transparent")
         radius: height / 2
 
-        Behavior on color {
+        Behavior on border.color {
             ColorAnimation {
                 duration: Theme.durationFast
             }
         }
-        Behavior on border.color {
+        Behavior on color {
             ColorAnimation {
                 duration: Theme.durationFast
             }
