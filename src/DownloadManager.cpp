@@ -333,7 +333,7 @@ void DownloadManager::downloadNextInQueue()
         {
             qCInfo(DownloadLog).noquote() << "Skipping" << download.prettyName << ":" << reason;
             if (download.notifyOnFailure)
-                emit downloadFailed(download.prettyName);
+                emit downloadFailed(download.prettyName, reason);
             if (download.failureCallback)
                 download.failureCallback(QNetworkReply::ContentAccessDenied, reason);
             if (download.finallyCallback)
@@ -457,7 +457,7 @@ void DownloadManager::downloadNextInQueue()
                 }
                 qCDebug(DownloadLog) << "Download error:" << message;
                 if (download.notifyOnFailure)
-                    emit downloadFailed(download.prettyName);
+                    emit downloadFailed(download.prettyName, message);
                 if (download.failureCallback)
                     download.failureCallback(reply->error() != QNetworkReply::NoError ? reply->error() :
                                                                                         QNetworkReply::ContentAccessDenied,

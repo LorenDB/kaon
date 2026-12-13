@@ -374,9 +374,13 @@ Item {
         function bodyText() {
             if (GamesFilterModel.scanning)
                 return "Steam, Heroic, Epic, and itch are being read. Everything appears together when the last one finishes.";
-            if (view.total === 0)
-                return GamesFilterModel.search !== "" ? "Check the spelling, or clear the search to see your whole library." :
-                                                        "Kaon looks for Steam, Heroic, Epic, and itch libraries. Add a game by hand with the button below, or check the filters.";
+            if (view.total === 0) {
+                if (GamesFilterModel.search !== "")
+                    return "Check the spelling, or clear the search to see your whole library.";
+                if (GamesFilterModel.filtersActive)
+                    return "The filters hide every game. Clear them to see your whole library.";
+                return "Kaon looks for Steam, Heroic, Epic, and itch libraries. Add a game by hand with the button below, or check the filters.";
+            }
             return "Turn on a group to see its games.";
         }
 
@@ -483,6 +487,24 @@ Item {
             spacing: 8
             topPadding: 4
             width: parent.width
+
+            VButton {
+                icon: "x"
+                small: true
+                text: "Clear search"
+                visible: view.total === 0 && !GamesFilterModel.scanning && GamesFilterModel.search !== ""
+
+                onClicked: GamesFilterModel.search = ""
+            }
+
+            VButton {
+                icon: "sliders"
+                small: true
+                text: "Clear filters"
+                visible: view.total === 0 && !GamesFilterModel.scanning && GamesFilterModel.filtersActive
+
+                onClicked: GamesFilterModel.clearFilters()
+            }
 
             Repeater {
                 model: view.total > 0 ? emptyState.hiddenGroups : []

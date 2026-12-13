@@ -21,6 +21,15 @@ Item {
     readonly property ModRelease shown: locked ? GameStatus.installedRelease(mod, game, GameStatus.revision) ?? current :
                                                  current
 
+    function confirmDelete(release) {
+        const mod = picker.mod;
+        pop.close();
+        Nav.confirm("Delete " + mod.releaseTitle(release) + "?", mod.userManaged
+                    ? "This removes Kaon's copy of this build. You can install it again from disk any time." :
+                      "This removes the downloaded files. You can download it again any time.", "Delete", ()
+                    => mod.deleteRelease(release), true);
+    }
+
     function hideNightlies() {
         releases.showNightlies = false;
         // The current release may have been a nightly that's now hidden
@@ -151,7 +160,8 @@ Item {
             readonly property real cap: Math.max(160, (Overlay.overlay ? Overlay.overlay.height : 480) - 32)
             readonly property real footRoom: (picker.showSearch ? 56 : 0) + (releaseList.count === 0 ? 48 : 0) + (
                                                  picker.mod.hasNightlies ? 42 : 0) + (picker.mod.hasPrereleases ? 42 : 0) + (
-                                                 installCustomButton.visible ? 40 : 0) + (deleteButton.visible ? 40 : 0) + 16
+                                                 installCustomButton.visible ? 40 : 0) + (deleteButton.visible ? 40 : 0) + (
+                                                 refreshButton.visible ? 40 : 0) + 16
 
             boundsBehavior: Flickable.StopAtBounds
             clip: true
@@ -412,13 +422,31 @@ Item {
                         VText {
                             id: statusText
 
-                            anchors.right: parent.right
-                            anchors.rightMargin: 14
+                            anchors.right: removeButton.visible ? removeButton.left : parent.right
+                            anchors.rightMargin: removeButton.visible ? 2 : 14
                             anchors.verticalCenter: parent.verticalCenter
                             color: Theme.glassFaint
                             font.pixelSize: 12
                             text: row.downloading ? "Downloading" : "On disk"
                             visible: row.downloading || (row.release !== null && row.release.downloaded)
+                        }
+
+                        // A version that isn't the chosen one can go without choosing it first
+                        VButton {
+                            id: removeButton
+
+                            ToolTip.delay: 500
+                            ToolTip.text: "Delete this version"
+                            ToolTip.visible: hovered
+                            anchors.right: parent.right
+                            anchors.rightMargin: 6
+                            anchors.verticalCenter: parent.verticalCenter
+                            icon: "trash"
+                            quiet: true
+                            small: true
+                            visible: !row.selected && !row.downloading && row.release !== null && row.release.downloaded
+
+                            onClicked: picker.confirmDelete(row.release)
                         }
 
                         VButton {
@@ -457,7 +485,7 @@ Item {
                     color: Theme.glassLine
                     height: 1
                     visible: nightlyRow.visible || prereleaseRow.visible || installCustomButton.visible
-                             || deleteButton.visible
+                             || deleteButton.visible || refreshButton.visible
                     width: 324
                 }
 
@@ -548,13 +576,36 @@ Item {
                     visible: picker.current !== null && picker.current.downloaded
                     width: Math.min(implicitWidth, 324)
 
+                    onClicked: picker.confirmDelete(picker.current)
+                }
+
+                Item {
+                    height: 4
+                    visible: refreshButton.visible && deleteButton.visible
+                    width: 1
+                }
+
+                VButton {
+                    id: refreshButton
+
+                    enabled: !refreshing.running
+                    icon: "refresh"
+                    small: true
+                    text: refreshing.running ? "Checking" : "Check for new versions"
+                    visible: !picker.mod.userManaged
+                    width: Math.min(implicitWidth, 324)
+
                     onClicked: {
-                        const mod = picker.mod;
-                        const release = picker.current;
-                        pop.close();
-                        Nav.confirm("Delete " + mod.releaseTitle(release) + "?", mod.userManaged ? "This removes Kaon's copy of this build. You can install it again from disk any time." :
-                                                                                                   "This removes the downloaded files. You can download it again any time.",
-                                    "Delete", () => mod.deleteRelease(release), true);
+                        picker.mod.refreshReleases();
+                        refreshing.restart();
+                    }
+
+                    // The list says nothing when it is done, so the button rests a moment instead of being pressed
+                    // again and again
+                    Timer {
+                        id: refreshing
+
+                        interval: 3000
                     }
                 }
             }

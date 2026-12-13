@@ -22,6 +22,13 @@ Item {
     Component.onCompleted: Qt.callLater(() => flick.contentY = 0)
     onDocChanged: Qt.callLater(() => flick.contentY = 0)
 
+    Shortcut {
+        enabled: Nav.view === "modConfig" && saveBar.dirty && Nav.openPopups === 0 && !Nav.capturingKeys
+        sequences: [StandardKey.Save]
+
+        onActivated: view.saveConfig()
+    }
+
     Flickable {
         id: flick
 

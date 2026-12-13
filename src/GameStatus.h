@@ -78,6 +78,10 @@ public:
 
     // Opens the folder that holds kaon.log, so it can be attached to a report.
     Q_INVOKABLE void showKaonLog();
+    // Where Kaon writes its log. It follows XDG_CACHE_HOME.
+    static QString kaonLogPath();
+    // The same, with the home folder written as ~, for messages
+    Q_INVOKABLE static QString kaonLogPathForDisplay();
     // True when a UEVR-family mod can run this game. Those write log.txt under %APPDATA%/UnrealVRMod in its prefix.
     Q_INVOKABLE bool canPullUevrLogs(Game *game, int revision = 0) const;
     // Copies that game's UEVR log.txt files out of the prefix into Kaon's cache, then opens the folder

@@ -101,7 +101,8 @@ signals:
     void currentDownloadNameChanged();
     void progressChanged();
     void queueChanged();
-    void downloadFailed(const QString &whatWasBeingDownloaded);
+    // reason is what the server or the network said, for the user
+    void downloadFailed(const QString &whatWasBeingDownloaded, const QString &reason);
     // Someone stopped it. Nothing more comes of it.
     void downloadCanceled(const QString &whatWasBeingDownloaded);
     void newDownloadEnqueued();

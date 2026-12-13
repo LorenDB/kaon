@@ -130,6 +130,10 @@ Item {
             x: Theme.pad
             y: 68
 
+            // Enter in any field submits, as the notch button does. Buttons keep Enter for themselves.
+            Keys.onEnterPressed: view.submit()
+            Keys.onReturnPressed: view.submit()
+
             VText {
                 elide: Text.ElideRight
                 font.pixelSize: 22

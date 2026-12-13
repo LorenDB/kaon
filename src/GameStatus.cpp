@@ -1045,14 +1045,25 @@ void GameStatus::openFolder(Game *game)
         QDesktopServices::openUrl(QUrl::fromLocalFile(game->installDir()));
 }
 
+QString GameStatus::kaonLogPath()
+{
+    // Its own folder, so the file manager isn't full of release caches and appinfo when someone goes to share it
+    return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/logs/kaon.log"_L1;
+}
+
+QString GameStatus::kaonLogPathForDisplay()
+{
+    const auto path = kaonLogPath();
+    const auto home = QDir::homePath();
+    return path.startsWith(home + '/') ? '~' + path.mid(home.size()) : path;
+}
+
 void GameStatus::showKaonLog()
 {
-    const auto cache = QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
-    const auto dir = cache.isEmpty() ? QString{} : QDir{cache}.filePath("logs"_L1);
-    if (dir.isEmpty() || !QDir{}.mkpath(dir) || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
+    const auto dir = QFileInfo{kaonLogPath()}.absolutePath();
+    if (!QDir{}.mkpath(dir) || !QDesktopServices::openUrl(QUrl::fromLocalFile(dir)))
     {
-        const auto log = dir.isEmpty() ? QString{"kaon.log"_L1} : QDir{dir}.filePath("kaon.log"_L1);
-        emit actionFailed("Couldn't open the log folder"_L1, "Kaon's log is %1."_L1.arg(log));
+        emit actionFailed("Couldn't open the log folder"_L1, "Kaon's log is %1."_L1.arg(kaonLogPath()));
         return;
     }
     emit noticed("Opened the folder with kaon.log"_L1);
@@ -1206,7 +1217,7 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         if (!(disabling ? UnrealVrPlugins::disable(game) : UnrealVrPlugins::restore(game)))
             emit actionFailed(disabling ? "Couldn't disable the VR plugins"_L1 : "Couldn't restore the VR plugins"_L1,
                               "Kaon couldn't rename a folder in %1's Engine/Binaries/ThirdParty. Its log has the details: "
-                              "~/.cache/LorenDB/Kaon/logs/kaon.log"_L1.arg(game->name()));
+                              "%2"_L1.arg(game->name(), kaonLogPathForDisplay()));
     }
     else if (action == "installCustomUevr"_L1)
         emit installCustomUevrRequested();

@@ -617,6 +617,35 @@ ApplicationWindow {
         onActivated: Nav.back()
     }
 
+    // Ctrl+1, 2 and 3 open the tabs in the order they are drawn
+    Shortcut {
+        enabled: !root.popupOpen && !Nav.capturingKeys
+        sequence: "Ctrl+1"
+
+        onActivated: Nav.view = "library"
+    }
+
+    Shortcut {
+        enabled: !root.popupOpen && !Nav.capturingKeys
+        sequence: "Ctrl+2"
+
+        onActivated: Nav.view = "mods"
+    }
+
+    Shortcut {
+        enabled: !root.popupOpen && !Nav.capturingKeys
+        sequence: "Ctrl+3"
+
+        onActivated: Nav.view = "settings"
+    }
+
+    Shortcut {
+        enabled: !root.popupOpen && !Nav.capturingKeys
+        sequences: ["F5", "Ctrl+R"]
+
+        onActivated: root.rescan()
+    }
+
     // The arrow keys move the focus ring the way a gamepad's stick does. A text field keeps them for its cursor.
     Shortcut {
         enabled: !root.editingText && !Nav.capturingKeys
@@ -855,6 +884,9 @@ ApplicationWindow {
             }
 
             VButton {
+                ToolTip.delay: 500
+                ToolTip.text: "Look through every library again (F5)"
+                ToolTip.visible: hovered
                 icon: "refresh"
                 shellStyle: true
                 small: true

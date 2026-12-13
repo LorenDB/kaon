@@ -22,6 +22,7 @@
 #include "CyberpunkVR.h"
 #include "Dotnet.h"
 #include "Epic.h"
+#include "GameStatus.h"
 #include "Gamepad.h"
 #include "GamesFilterModel.h"
 #include "GitHub.h"
@@ -62,8 +63,7 @@ namespace
 void logToFile(QtMsgType type, const QMessageLogContext &context, const QString &msg)
 {
     const QString message = qFormatLogMessage(type, context, msg);
-    // Its own folder, so the file manager isn't full of release caches and appinfo when someone goes to share it.
-    static const QString path = QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/logs/kaon.log"_L1;
+    static const QString path = GameStatus::kaonLogPath();
     static QFile logFile{path};
     static QMutex mutex;
     {

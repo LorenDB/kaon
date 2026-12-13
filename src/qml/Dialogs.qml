@@ -9,8 +9,29 @@ import dev.lorendb.kaon
 Item {
     id: root
 
+    // Messages that came in while another was on screen, oldest first: { title, text, log }
+    property var queuedMessages: []
     property bool toldRateLimit: false
     property bool toldTokenRejected: false
+
+    // Shows a failure. One that arrives while another is open waits its turn instead of replacing it, and the same
+    // message twice in a row is shown once. log offers a button that opens the folder with Kaon's log.
+    function showMessage(title, text, log) {
+        const message = {
+            "title": title,
+            "text": text,
+            "log": log === true
+        };
+        const same = m => m.title === message.title && m.text === message.text;
+        if (messageDialog.visible) {
+            const last = queuedMessages.length > 0 ? queuedMessages[queuedMessages.length - 1] : messageDialog.message;
+            if (!same(last))
+                queuedMessages = queuedMessages.concat([message]);
+            return;
+        }
+        messageDialog.message = message;
+        messageDialog.open();
+    }
 
     function showRateLimit() {
         if (toldRateLimit)
@@ -104,15 +125,40 @@ Item {
     GlassDialog {
         id: messageDialog
 
+        property var message: ({
+                                   "title": "",
+                                   "text": "",
+                                   "log": false
+                               })
+
+        text: message.text
+        title: message.title
+
         buttons: [
             VButton {
                 small: true
+                text: "Open log folder"
+                visible: messageDialog.message.log
+
+                onClicked: GameStatus.showKaonLog()
+            },
+            VButton {
+                small: true
                 solid: true
-                text: "OK"
+                text: root.queuedMessages.length > 0 ? "Next (" + root.queuedMessages.length + " more)" : "OK"
 
                 onClicked: messageDialog.close()
             }
         ]
+
+        // The next waiting message, once this one has finished closing
+        onClosed: {
+            if (root.queuedMessages.length === 0)
+                return;
+            const next = root.queuedMessages[0];
+            root.queuedMessages = root.queuedMessages.slice(1);
+            Qt.callLater(() => root.showMessage(next.title, next.text, next.log));
+        }
     }
 
     GlassDialog {
@@ -516,11 +562,11 @@ Item {
     }
 
     Connections {
-        function onDownloadFailed(whatWasBeingDownloaded: string) {
-            messageDialog.title = "Download failed";
-            messageDialog.text = "Kaon couldn't download " + whatWasBeingDownloaded
-                    + ". Check your network connection and try again.";
-            messageDialog.open();
+        function onDownloadFailed(whatWasBeingDownloaded: string, reason: string) {
+            // What the server or the network said, which may or may not end in a full stop
+            const why = reason === "" ? "" : " " + reason + (/[.!?]$/.test(reason) ? "" : ".");
+            const what = "Kaon couldn't download " + whatWasBeingDownloaded + ".";
+            root.showMessage("Download failed", what + why + " Check your network connection and try again.");
         }
 
         target: DownloadManager
@@ -551,9 +597,8 @@ Item {
 
     Connections {
         function onProcessFailed(prettyName: string) {
-            messageDialog.title = (prettyName !== "" ? prettyName : "A program") + " stopped with an error";
-            messageDialog.text = "Kaon's log has the details: ~/.cache/LorenDB/Kaon/logs/kaon.log";
-            messageDialog.open();
+            root.showMessage((prettyName !== "" ? prettyName : "A program") + " stopped with an error",
+                             "Kaon's log has the details: " + GameStatus.kaonLogPathForDisplay(), true);
         }
 
         target: Wine
@@ -561,9 +606,8 @@ Item {
 
     Connections {
         function onActionFailed(title: string, message: string) {
-            messageDialog.title = title;
-            messageDialog.text = message;
-            messageDialog.open();
+            // A message that points at Kaon's log gets a button that opens its folder
+            root.showMessage(title, message, message.indexOf(GameStatus.kaonLogPathForDisplay()) >= 0);
         }
 
         function onChooseExecutable(model: GameExecutablePickerModel) {
