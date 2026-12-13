@@ -111,34 +111,6 @@ ${y1} ${bottom} ` + `A ${r} ${r} 0 0 1 ${x0} ${y1 - r} V ${y0 + r} A ${r} ${r} 0
         }
     }
 
-    // Subtle specular sheen along the top brow of the shell.
-    ShapePath {
-        fillRule: ShapePath.OddEvenFill
-        strokeColor: "transparent"
-
-        fillGradient: RadialGradient {
-            centerRadius: Math.max(frame.width * 0.45, 220)
-            centerX: frame.width * 0.22
-            centerY: 0
-            focalX: frame.width * 0.22
-            focalY: 0
-
-            GradientStop {
-                color: Theme.dark ? "#12ffffff" : "#55ffffff"
-                position: 0
-            }
-
-            GradientStop {
-                color: "#00ffffff"
-                position: 1
-            }
-        }
-
-        PathSvg {
-            path: `M 0 0 H ${frame.width} V ${frame.height} H 0 Z ` + frame.visorPath(0)
-        }
-    }
-
     // Recessed visor bezel rim: shadowed upper lip, catch-light on the lower lip and nose notch curve.
     ShapePath {
         fillRule: ShapePath.OddEvenFill

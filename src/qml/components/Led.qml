@@ -15,16 +15,16 @@ Item {
     implicitHeight: size
     implicitWidth: size
 
-    // Optical radial bloom. Positioned with floating-point math rather than anchors.centerIn, which snaps to whole
-    // pixels and leaves the glow half a pixel off the dot at odd sizes.
+    // Tight, soft radial falloff. Positioned with floating-point math rather than anchors.centerIn,
+    // which snaps to whole pixels and leaves the glow half a pixel off the dot at odd sizes.
     Shape {
         id: halo
 
-        height: led.size * 3.0
+        height: led.size * 2.1
         opacity: led.lit ? dot.opacity : 0
         preferredRendererType: Shape.CurveRenderer
         visible: led.lit
-        width: led.size * 3.0
+        width: led.size * 2.1
         x: (led.width - width) / 2
         y: (led.height - height) / 2
 
@@ -39,13 +39,13 @@ Item {
                 focalY: halo.height / 2
 
                 GradientStop {
-                    color: Qt.rgba(led.color.r, led.color.g, led.color.b, 0.52)
-                    position: 0
+                    color: Qt.rgba(led.color.r, led.color.g, led.color.b, 0.30)
+                    position: 0.35
                 }
 
                 GradientStop {
-                    color: Qt.rgba(led.color.r, led.color.g, led.color.b, 0.18)
-                    position: 0.42
+                    color: Qt.rgba(led.color.r, led.color.g, led.color.b, 0.08)
+                    position: 0.72
                 }
 
                 GradientStop {
@@ -64,14 +64,11 @@ Item {
         }
     }
 
-    Rectangle {
+    Shape {
         id: dot
 
         anchors.fill: parent
-        border.color: led.lit ? "transparent" : "#22ffffff"
-        border.width: led.lit ? 0 : 0.75
-        color: led.color
-        radius: width / 2
+        preferredRendererType: Shape.CurveRenderer
 
         SequentialAnimation on opacity {
             loops: Animation.Infinite
@@ -92,15 +89,34 @@ Item {
             }
         }
 
-        // Tiny lens hotspot so lit LEDs read as curved optics instead of flat circles.
-        Rectangle {
-            color: "#78ffffff"
-            height: parent.height * 0.42
-            radius: width / 2
-            visible: led.lit
-            width: parent.width * 0.42
-            x: parent.width * 0.16
-            y: parent.height * 0.12
+        ShapePath {
+            strokeColor: "transparent"
+
+            fillGradient: RadialGradient {
+                centerRadius: dot.width * 0.6
+                centerX: dot.width * 0.45
+                centerY: dot.height * 0.42
+                focalX: dot.width * 0.45
+                focalY: dot.height * 0.42
+
+                GradientStop {
+                    color: led.lit ? Qt.lighter(led.color, 1.18) : led.color
+                    position: 0
+                }
+
+                GradientStop {
+                    color: led.color
+                    position: 1
+                }
+            }
+
+            PathAngleArc {
+                centerX: dot.width / 2
+                centerY: dot.height / 2
+                radiusX: dot.width / 2
+                radiusY: dot.height / 2
+                sweepAngle: 360
+            }
         }
     }
 }

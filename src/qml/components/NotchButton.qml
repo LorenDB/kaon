@@ -35,15 +35,57 @@ Item {
     Keys.onReturnPressed: nb.clicked()
     Keys.onSpacePressed: nb.clicked()
 
-    // Soft ambient aura cast into the nose notch when the status light is lit.
+    // Grounding shadow separating the physical button cap from visor content scrolling behind it.
     Shape {
-        id: ambientGlow
+        id: shadow
 
-        height: nb.height + 34
-        opacity: nb.activeLed ? nb.lit * (mouse.containsMouse ? 0.58 : 0.36) : 0
+        height: nb.height + 12
+        opacity: nb.lit
+        preferredRendererType: Shape.CurveRenderer
+        width: nb.width + 12
+        x: (nb.width - width) / 2
+        y: (nb.height - height) / 2 + 1.5
+
+        ShapePath {
+            strokeColor: "transparent"
+
+            fillGradient: RadialGradient {
+                centerRadius: shadow.width / 2
+                centerX: shadow.width / 2
+                centerY: shadow.height / 2
+                focalX: shadow.width / 2
+                focalY: shadow.height / 2
+
+                GradientStop {
+                    color: "#90000000"
+                    position: 0.72
+                }
+
+                GradientStop {
+                    color: "#00000000"
+                    position: 1
+                }
+            }
+
+            PathAngleArc {
+                centerX: shadow.width / 2
+                centerY: shadow.height / 2
+                radiusX: shadow.width / 2
+                radiusY: shadow.height / 2
+                sweepAngle: 360
+            }
+        }
+    }
+
+    // Restrained bezel spill when the ring is lit — just enough to hint at light inside the nose notch.
+    Shape {
+        id: rimSpill
+
+        height: nb.height + 12
+        opacity: nb.activeLed ? nb.lit * (mouse.containsMouse ? 0.22 : 0.12) : 0
         preferredRendererType: Shape.CurveRenderer
         visible: opacity > 0.01
-        width: nb.width + 34
+        width: nb.width + 12
         x: (nb.width - width) / 2
         y: (nb.height - height) / 2
 
@@ -58,20 +100,15 @@ Item {
             strokeColor: "transparent"
 
             fillGradient: RadialGradient {
-                centerRadius: ambientGlow.width / 2
-                centerX: ambientGlow.width / 2
-                centerY: ambientGlow.height / 2
-                focalX: ambientGlow.width / 2
-                focalY: ambientGlow.height / 2
+                centerRadius: rimSpill.width / 2
+                centerX: rimSpill.width / 2
+                centerY: rimSpill.height / 2
+                focalX: rimSpill.width / 2
+                focalY: rimSpill.height / 2
 
                 GradientStop {
-                    color: Qt.rgba(nb.led.r, nb.led.g, nb.led.b, 0.55)
-                    position: 0.45
-                }
-
-                GradientStop {
-                    color: Qt.rgba(nb.led.r, nb.led.g, nb.led.b, 0.16)
-                    position: 0.75
+                    color: Qt.rgba(nb.led.r, nb.led.g, nb.led.b, 0.7)
+                    position: 0.72
                 }
 
                 GradientStop {
@@ -81,52 +118,10 @@ Item {
             }
 
             PathAngleArc {
-                centerX: ambientGlow.width / 2
-                centerY: ambientGlow.height / 2
-                radiusX: ambientGlow.width / 2
-                radiusY: ambientGlow.height / 2
-                sweepAngle: 360
-            }
-        }
-    }
-
-    // Grounding drop shadow separating the physical button cap from scrolling visor content behind it.
-    Shape {
-        id: shadow
-
-        height: nb.height + 16
-        opacity: nb.lit
-        preferredRendererType: Shape.CurveRenderer
-        width: nb.width + 16
-        x: (nb.width - width) / 2
-        y: (nb.height - height) / 2 + 2
-
-        ShapePath {
-            strokeColor: "transparent"
-
-            fillGradient: RadialGradient {
-                centerRadius: shadow.width / 2
-                centerX: shadow.width / 2
-                centerY: shadow.height / 2
-                focalX: shadow.width / 2
-                focalY: shadow.height / 2
-
-                GradientStop {
-                    color: "#b8000000"
-                    position: 0.62
-                }
-
-                GradientStop {
-                    color: "#00000000"
-                    position: 1
-                }
-            }
-
-            PathAngleArc {
-                centerX: shadow.width / 2
-                centerY: shadow.height / 2
-                radiusX: shadow.width / 2
-                radiusY: shadow.height / 2
+                centerX: rimSpill.width / 2
+                centerY: rimSpill.height / 2
+                radiusX: rimSpill.width / 2
+                radiusY: rimSpill.height / 2
                 sweepAngle: 360
             }
         }
@@ -148,7 +143,7 @@ Item {
 
         anchors.fill: parent
         opacity: nb.lit
-        scale: mouse.pressed ? 0.94 : 1
+        scale: mouse.pressed ? 0.95 : 1
 
         Behavior on scale {
             NumberAnimation {
@@ -160,12 +155,12 @@ Item {
         Rectangle {
             id: capFace
 
-            property color bottomTone: mouse.pressed ? "#181b22" : mouse.containsMouse ? "#0b0d11" : "#050608"
-            property color topTone: mouse.pressed ? "#0c0e13" : mouse.containsMouse ? "#252933" : "#1b1e25"
+            property color bottomTone: mouse.pressed ? "#12151b" : mouse.containsMouse ? "#0d0f14" : "#06070a"
+            property color topTone: mouse.pressed ? "#0c0e13" : mouse.containsMouse ? "#1b1f27" : "#13161c"
 
             anchors.fill: parent
             border.color: mouse.containsMouse ? "#383e4a" : "#262a33"
-            border.width: 1.5
+            border.width: 1
             radius: width / 2
 
             Behavior on border.color {
@@ -194,44 +189,6 @@ Item {
                     duration: Theme.durationPress
                 }
             }
-
-            // Subtle top specular highlight inside the machined rim.
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: 1.5
-                color: "transparent"
-                opacity: mouse.pressed ? 0.25 : 1
-                radius: width / 2
-
-                Behavior on opacity {
-                    NumberAnimation {
-                        duration: Theme.durationPress
-                    }
-                }
-
-                Shape {
-                    id: capRim
-
-                    anchors.fill: parent
-                    preferredRendererType: Shape.CurveRenderer
-
-                    ShapePath {
-                        capStyle: ShapePath.RoundCap
-                        fillColor: "transparent"
-                        strokeColor: "#26ffffff"
-                        strokeWidth: 1.2
-
-                        PathAngleArc {
-                            centerX: capRim.width / 2
-                            centerY: capRim.height / 2
-                            radiusX: capRim.width / 2 - 1
-                            radiusY: capRim.height / 2 - 1
-                            startAngle: -145
-                            sweepAngle: 110
-                        }
-                    }
-                }
-            }
         }
 
         Shape {
@@ -255,26 +212,9 @@ Item {
                 PathAngleArc {
                     centerX: nb.width / 2
                     centerY: nb.height / 2
-                    radiusX: nb.width / 2 - 5.5
-                    radiusY: nb.height / 2 - 5.5
+                    radiusX: nb.width / 2 - 5
+                    radiusY: nb.height / 2 - 5
                     sweepAngle: 360
-                }
-            }
-
-            // Soft backlit bloom behind the lit status ring.
-            ShapePath {
-                capStyle: ShapePath.RoundCap
-                fillColor: "transparent"
-                strokeColor: nb.activeLed ? Qt.rgba(nb.led.r, nb.led.g, nb.led.b, 0.28) : "transparent"
-                strokeWidth: 7
-
-                PathAngleArc {
-                    centerX: nb.width / 2
-                    centerY: nb.height / 2
-                    radiusX: nb.width / 2 - 5.5
-                    radiusY: nb.height / 2 - 5.5
-                    startAngle: -90
-                    sweepAngle: nb.spinning ? 90 : 360 * nb.progress
                 }
             }
 
@@ -288,8 +228,8 @@ Item {
                 PathAngleArc {
                     centerX: nb.width / 2
                     centerY: nb.height / 2
-                    radiusX: nb.width / 2 - 5.5
-                    radiusY: nb.height / 2 - 5.5
+                    radiusX: nb.width / 2 - 5
+                    radiusY: nb.height / 2 - 5
                     startAngle: -90
                     sweepAngle: nb.spinning ? 90 : 360 * nb.progress
                 }

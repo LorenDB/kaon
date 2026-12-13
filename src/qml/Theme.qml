@@ -73,13 +73,13 @@ QtObject {
 
         category: "appearance"
     }
-    readonly property color shell: dark ? "#25272c" : "#e1e4e8"
-    readonly property color shellBottom: dark ? "#1e2025" : "#d5dae1"
+    readonly property color shell: dark ? "#23252a" : "#dde0e5"
+    readonly property color shellBottom: dark ? "#1b1d22" : "#cfd4dc"
     readonly property color shellDeep: dark ? "#30333a" : "#d2d6dc"
-    readonly property color shellHighlight: dark ? "#1affffff" : "#99ffffff"
+    readonly property color shellHighlight: dark ? "#0effffff" : "#66ffffff"
     readonly property color shellLine: dark ? "#40444c" : "#bcc2cb"
     readonly property color shellShadow: dark ? "#66000000" : "#22000000"
-    readonly property color shellTop: dark ? "#2d3038" : "#ebedf1"
+    readonly property color shellTop: dark ? "#26282e" : "#e4e7ec"
     readonly property int side: 8
     readonly property bool systemDark: scheme === 2 || (scheme === 0 && palette.window.hslLightness < 0.5)
     readonly property int topStrap: 54

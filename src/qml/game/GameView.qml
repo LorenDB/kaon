@@ -136,57 +136,6 @@ Item {
         ScrollBar.vertical: GlassScrollBar {
         }
 
-        // Soft ambient color wash from the hero art spilling into the dark glass behind the title and upper panels.
-        Item {
-            height: view.heroH + 220
-            visible: heroArt.ready
-            width: view.width
-            z: -1
-
-            Image {
-                id: ambientSource
-
-                anchors.fill: parent
-                asynchronous: true
-                fillMode: Image.PreserveAspectCrop
-                layer.enabled: true
-                source: view.game ? view.game.heroImage : ""
-                sourceSize.width: 240
-                visible: false
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                blur: 1.0
-                blurEnabled: true
-                blurMax: 64
-                opacity: 0.24
-                saturation: 0.25
-                source: ambientSource
-            }
-
-            Rectangle {
-                anchors.fill: parent
-
-                gradient: Gradient {
-                    GradientStop {
-                        color: "#00050608"
-                        position: 0
-                    }
-
-                    GradientStop {
-                        color: "#bd050608"
-                        position: 0.58
-                    }
-
-                    GradientStop {
-                        color: Theme.glass
-                        position: 1
-                    }
-                }
-            }
-        }
-
         Item {
             id: hero
 
@@ -196,64 +145,30 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 color: Theme.glassPanel
-                visible: !heroArt.ready
+                visible: heroArt.status !== Image.Ready
             }
 
+            // Direct clipped hero image (no nested MultiEffect) so artwork stays razor-sharp with subtle parallax.
             Item {
-                id: heroArtLayer
-
                 anchors.fill: parent
-                layer.enabled: true
-                visible: false
+                clip: true
 
-                RoundedImage {
+                Image {
                     id: heroArt
 
-                    anchors.fill: parent
-                    contentOffsetY: Math.max(-hero.height * 0.04, Math.min(hero.height * 0.04, pageFlick.contentY * 0.22))
-                    contentScale: 1.08
-                    radius: 0
+                    readonly property real parallax: Math.max(-hero.height * 0.04, Math.min(hero.height * 0.04,
+                                                                                            pageFlick.contentY * 0.22))
+
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectCrop
+                    height: parent.height * 1.08
+                    mipmap: true
                     source: view.game ? view.game.heroImage : ""
                     sourceSize.width: 2400
+                    width: parent.width * 1.08
+                    x: (parent.width - width) / 2
+                    y: (parent.height - height) / 2 + parallax
                 }
-            }
-
-            Rectangle {
-                id: heroFadeMask
-
-                anchors.fill: parent
-                layer.enabled: true
-                visible: false
-
-                gradient: Gradient {
-                    GradientStop {
-                        color: "#ffffffff"
-                        position: 0
-                    }
-
-                    GradientStop {
-                        color: "#ffffffff"
-                        position: 0.42
-                    }
-
-                    GradientStop {
-                        color: "#88ffffff"
-                        position: 0.72
-                    }
-
-                    GradientStop {
-                        color: "#00ffffff"
-                        position: 1
-                    }
-                }
-            }
-
-            MultiEffect {
-                anchors.fill: parent
-                maskEnabled: true
-                maskSource: heroFadeMask
-                source: heroArtLayer
-                visible: heroArt.ready
             }
 
             Image {
@@ -269,13 +184,42 @@ Item {
                 mipmap: true
                 source: view.game ? view.game.logoImage : ""
                 verticalAlignment: Image.AlignVCenter
-                visible: heroArt.ready
+                visible: heroArt.status === Image.Ready
                 width: hero.width * Math.max(20, view.game ? view.game.logoWidth : 40) / 100 * 0.7
                 x: view.game && view.game.logoHPosition === Game.Left ? pad : view.game && view.game.logoHPosition
                                                                         === Game.Right ? hero.width - width - pad : (
                                                                                              hero.width - width) / 2
                 y: (view.game && view.game.logoVPosition === Game.Top ? pad * 0.6 : (hero.height - height) / 2 - 14)
                    + Math.max(0, Math.min(20, pageFlick.contentY * 0.12))
+            }
+
+            // Smooth multi-stop fade into the black visor glass.
+            Rectangle {
+                anchors.bottom: parent.bottom
+                height: parent.height * 0.72
+                width: parent.width
+
+                gradient: Gradient {
+                    GradientStop {
+                        color: "#00050608"
+                        position: 0
+                    }
+
+                    GradientStop {
+                        color: "#4a050608"
+                        position: 0.4
+                    }
+
+                    GradientStop {
+                        color: "#c4050608"
+                        position: 0.76
+                    }
+
+                    GradientStop {
+                        color: Theme.glass
+                        position: 1
+                    }
+                }
             }
 
             Row {
@@ -308,6 +252,74 @@ Item {
                         }
                     }
                 }
+            }
+        }
+
+        // Soft color spill straddling the bottom of the hero, smoothly masked to zero at both top and bottom.
+        Item {
+            clip: true
+            enabled: false
+            height: 220
+            visible: heroArt.status === Image.Ready
+            width: view.width
+            y: view.heroH - 70
+
+            Image {
+                id: ambientSource
+
+                anchors.fill: parent
+                asynchronous: true
+                fillMode: Image.PreserveAspectCrop
+                layer.enabled: true
+                source: view.game ? view.game.heroImage : ""
+                sourceSize.width: 120
+                verticalAlignment: Image.AlignBottom
+                visible: false
+            }
+
+            Rectangle {
+                id: ambientMask
+
+                anchors.fill: parent
+                layer.enabled: true
+                visible: false
+
+                gradient: Gradient {
+                    GradientStop {
+                        color: "#00ffffff"
+                        position: 0
+                    }
+
+                    GradientStop {
+                        color: "#ffffffff"
+                        position: 0.32
+                    }
+
+                    GradientStop {
+                        color: "#55ffffff"
+                        position: 0.65
+                    }
+
+                    GradientStop {
+                        color: "#00ffffff"
+                        position: 1
+                    }
+                }
+            }
+
+            MultiEffect {
+                anchors.fill: parent
+                autoPaddingEnabled: false
+                blur: 1.0
+                blurEnabled: true
+                blurMax: 64
+                maskEnabled: true
+                maskSource: ambientMask
+                maskSpreadAtMin: 1.0
+                maskThresholdMin: 0.0
+                opacity: 0.15
+                saturation: 0.15
+                source: ambientSource
             }
         }
 
