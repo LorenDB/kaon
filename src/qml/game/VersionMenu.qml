@@ -142,7 +142,7 @@ Item {
         // keep the whole list inside the window; it moves up instead of running off the bottom
         margins: 8
         padding: 8
-        width: 340
+        width: 356
         x: picker.width - width
         y: picker.height + 6
 
@@ -170,20 +170,22 @@ Item {
             interactive: contentHeight > height
 
             ScrollBar.vertical: GlassScrollBar {
+                bottomPadding: 4
+                topPadding: 4
             }
 
             Column {
                 id: body
 
                 spacing: 2
-                width: sheet.width
+                width: sheet.width - (sheet.interactive ? 16 : 0)
 
                 Item {
                     id: searchRow
 
                     height: 34
                     visible: picker.showSearch
-                    width: 324
+                    width: body.width
 
                     Rectangle {
                         anchors.fill: parent
@@ -314,19 +316,24 @@ Item {
                                                        releaseList.count + (releaseList.count === 1 ? " version" :
                                                                                                       " versions")
                     visible: picker.showSearch && releases.totalCount > 0
-                    width: 324
+                    width: body.width
                 }
 
                 ListView {
                     id: releaseList
 
+                    // Keep a dedicated right gutter when scrolling so the scrollbar never draws over row controls.
+                    readonly property real rowWidth: width - (interactive ? 16 : 0)
+
                     clip: true
                     height: Math.min(contentHeight, Math.max(92, sheet.cap - sheet.footRoom))
                     interactive: contentHeight > height
                     model: releases
-                    width: 324
+                    width: body.width
 
                     ScrollBar.vertical: GlassScrollBar {
+                        bottomPadding: 4
+                        topPadding: 4
                     }
                     delegate: Item {
                         id: row
@@ -346,7 +353,7 @@ Item {
                         ToolTip.visible: rowMouse.containsMouse && nameText.truncated
                         activeFocusOnTab: true
                         height: 46
-                        width: 324
+                        width: releaseList.rowWidth
 
                         Keys.onEnterPressed: picker.mod.setCurrentRelease(row.model.id)
                         Keys.onReturnPressed: picker.mod.setCurrentRelease(row.model.id)
@@ -361,7 +368,6 @@ Item {
 
                         Rectangle {
                             anchors.fill: parent
-                            anchors.margins: -2
                             border.color: Theme.ledBlue
                             border.width: 2
                             color: "transparent"
@@ -475,7 +481,7 @@ Item {
                         return "No versions to show with these options.";
                     }
                     visible: releaseList.count === 0
-                    width: 324
+                    width: body.width
                     wrapMode: Text.Wrap
                 }
 
@@ -484,7 +490,7 @@ Item {
                     height: 1
                     visible: nightlyRow.visible || prereleaseRow.visible || installCustomButton.visible
                              || deleteButton.visible || refreshButton.visible
-                    width: 324
+                    width: body.width
                 }
 
                 Item {
@@ -492,7 +498,7 @@ Item {
 
                     height: 40
                     visible: picker.mod.hasNightlies
-                    width: 324
+                    width: body.width
 
                     VText {
                         anchors.verticalCenter: parent.verticalCenter
@@ -519,7 +525,7 @@ Item {
 
                     height: 40
                     visible: picker.mod.hasPrereleases
-                    width: 324
+                    width: body.width
 
                     VText {
                         anchors.verticalCenter: parent.verticalCenter
@@ -548,7 +554,7 @@ Item {
                     small: true
                     text: "Install custom UEVR..."
                     visible: picker.mod.userManaged
-                    width: Math.min(implicitWidth, 324)
+                    width: Math.min(implicitWidth, body.width)
 
                     onClicked: {
                         pop.close();
@@ -572,7 +578,7 @@ Item {
                     small: true
                     text: "Delete this version"
                     visible: picker.current !== null && picker.current.downloaded
-                    width: Math.min(implicitWidth, 324)
+                    width: Math.min(implicitWidth, body.width)
 
                     onClicked: picker.confirmDelete(picker.current)
                 }
@@ -591,7 +597,7 @@ Item {
                     small: true
                     text: refreshing.running ? "Checking" : "Check for new versions"
                     visible: !picker.mod.userManaged
-                    width: Math.min(implicitWidth, 324)
+                    width: Math.min(implicitWidth, body.width)
 
                     onClicked: {
                         picker.mod.refreshReleases();

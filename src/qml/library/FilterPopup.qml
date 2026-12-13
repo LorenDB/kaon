@@ -48,13 +48,15 @@ Popup {
         interactive: contentHeight > height
 
         ScrollBar.vertical: GlassScrollBar {
+            bottomPadding: 4
+            topPadding: 4
         }
 
         Column {
             id: body
 
             spacing: 10
-            width: sheet.width
+            width: sheet.width - (sheet.interactive ? 16 : 0)
 
             VText {
                 color: Theme.glassMuted
