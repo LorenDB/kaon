@@ -153,7 +153,7 @@ QString AvowedUEVR::installBundledProfile(Game *game)
     if (!QFileInfo::exists(zip))
         return "Download Avowed VR before installing its profile."_L1;
 
-    const auto error = UevrProfiles::importProfile(game, QUrl::fromLocalFile(zip));
+    const auto error = UevrProfiles::importProfile(game, QUrl::fromLocalFile(zip), settingsGroup());
     if (!error.isEmpty())
         return error;
 
@@ -363,7 +363,7 @@ bool AvowedUEVR::profileHasDll(const QUrl &source)
 
 QString AvowedUEVR::importProfile(Game *game, const QUrl &source)
 {
-    const auto error = UevrProfiles::importProfile(game, source);
+    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
     if (!error.isEmpty())
         return error;
     Aptabase::instance()->track("import-avowed-uevr-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});

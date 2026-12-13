@@ -306,6 +306,10 @@ bool UEVRAFW::applyRecommendedConfig(Game *game, QString *error)
         return false;
     }
 
+    // These settings are AFW's alone. Whatever another UEVR build left in the file is put aside for it first, so this
+    // never writes into that build's settings.
+    UevrProfiles::switchConfigTo(game, settingsGroup());
+
     QHash<QString, QString> wanted{{renderingMethodKey, renderingMethodAfw}, {ghostingFixKey, "true"_L1}};
     if (isJoeyhodgeRelease(currentRelease()))
         wanted.insert(bootstrapKey, "true"_L1);
@@ -478,7 +482,7 @@ bool UEVRAFW::profileHasDll(const QUrl &source)
 
 QString UEVRAFW::importProfile(Game *game, const QUrl &source)
 {
-    const auto error = UevrProfiles::importProfile(game, source);
+    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
     if (!error.isEmpty())
         return error;
     Aptabase::instance()->track("import-uevr-afw-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});

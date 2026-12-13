@@ -137,6 +137,13 @@ public:
     virtual QString description() const { return {}; }
     virtual QString homepage() const { return {}; }
     virtual QString launchOptions() const { return {}; }
+    // The launch options for one game. Most mods want the same everywhere; a mod whose DLL can take another name in
+    // some games needs Wine told about that name.
+    virtual QString launchOptionsForGame(const Game *game) const
+    {
+        Q_UNUSED(game)
+        return launchOptions();
+    }
     // Arguments that keep the mod from loading, and so have to come out of a game's launch options
     virtual QStringList conflictingLaunchOptions() const { return {}; }
     // Soft checklist rows Kaon can't verify (in-game toggles, VRAM). Empty for most mods.
@@ -182,6 +189,42 @@ public:
     // True for mods that bring VR into an Unreal game themselves, so that the VR plugins such a game ships with get in
     // their way. See UnrealVrPlugins.
     virtual bool conflictsWithBundledVrPlugins() const { return false; }
+
+    // Proxy DLLs: files named after a Windows DLL (dxgi.dll, winhttp.dll, d3d9.dll...) that a game loads from its own
+    // folder before the system's copy, which is how most of these mods get in. Only one mod can be each such file.
+    // Absolute paths: the ones installing for exe would put down, and the ones this mod has in the game now.
+    virtual QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+    {
+        Q_UNUSED(game)
+        Q_UNUSED(exe)
+        return {};
+    }
+    virtual QStringList proxyDllsInGame(const Game *game) const
+    {
+        Q_UNUSED(game)
+        return {};
+    }
+    // Mods that start from the same loader share its DLL without getting in each other's way: BepInEx, and the Lana
+    // mods that ship it, all come in through Doorstop's winhttp.dll. Empty when the DLL is the mod's own.
+    virtual QString proxyLoader() const { return {}; }
+    // Why installing for exe would take a proxy DLL another mod already has in the game, in words meant for the user.
+    // Empty when it wouldn't.
+    QString proxyDllConflict(const Game *game, const Game::LaunchOption &exe) const;
+    // The same for the whole game: a reason when every executable the mod could go in for is taken, empty otherwise
+    QString proxyDllConflictInGame(const Game *game) const;
+    // For a tool whose DLL can go in under one of several names: those names, the one it has or will take in this
+    // game, and picking another. A new name only takes effect on the next install. Empty for most mods.
+    Q_INVOKABLE virtual QStringList proxyDllChoices() const { return {}; }
+    Q_INVOKABLE virtual QString proxyDllChoice(const Game *game) const
+    {
+        Q_UNUSED(game)
+        return {};
+    }
+    Q_INVOKABLE virtual void setProxyDllChoice(Game *game, const QString &name)
+    {
+        Q_UNUSED(game)
+        Q_UNUSED(name)
+    }
     // Native plugins this mod loads per game, e.g. UEVR's DLLs. Only meaningful when supportsPlugins() is true.
     // installPlugin and removePlugin return an error in words meant for the user, or empty on success.
     Q_INVOKABLE virtual QStringList installedPlugins(Game *game)
@@ -396,6 +439,9 @@ protected:
     // Clears the selected release when no versions remain (e.g. after deleting the last custom build).
     void clearCurrentRelease();
 
+    // For proxyDllsInGame(): while the mod is in the game, the files proxyDllsFor() names that are there
+    QStringList existingProxyDlls(const Game *game) const;
+
     // Use this if you need to have whatever the settings had at startup, e.g. if you need to download release information
     // before you can build the release list
     qint64 m_lastCurrentReleaseId = 0;
@@ -403,6 +449,9 @@ protected:
 private:
     static QString busyKey(const Game *game);
     static QString busyKey(int store, const QString &settingsId);
+
+    // installModImpl, unless another mod already has a proxy DLL this install needs
+    void installUnlessTaken(Game *game, const Game::LaunchOption &exe);
 
     virtual QList<ModRelease *> releases() const = 0;
     ModRelease *m_currentRelease{nullptr};

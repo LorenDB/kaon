@@ -154,6 +154,38 @@ QMap<int, Game::LaunchOption> VrPerfKit::acceptableInstallCandidates(const Game 
     return windowsCandidates(game);
 }
 
+QStringList VrPerfKit::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game)
+        return {};
+    return {QFileInfo{game->windowsBinaryDir(exe) + "/dxgi.dll"_L1}.absoluteFilePath()};
+}
+
+QStringList VrPerfKit::proxyDllsInGame(const Game *game) const
+{
+    if (!game)
+        return {};
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    if (const auto recorded = settings.value("installedDll"_L1).toString(); !recorded.isEmpty())
+        return QFileInfo::exists(recorded) ? QStringList{QFileInfo{recorded}.absoluteFilePath()} : QStringList{};
+
+    // Put in by hand: a dxgi.dll with vrperfkit.yml beside it, and no OptiScaler there
+    QStringList found;
+    if (!isInstalledForGame(game))
+        return found;
+    for (const auto &exe : acceptableInstallCandidates(game))
+    {
+        const auto dir = game->windowsBinaryDir(exe);
+        if (const auto dll = QFileInfo{dir + "/dxgi.dll"_L1}.absoluteFilePath();
+            QFileInfo::exists(dll) && QFileInfo::exists(dir + "/vrperfkit.yml"_L1) &&
+            !QFileInfo::exists(dir + "/OptiScaler.ini"_L1) && !found.contains(dll))
+            found << dll;
+    }
+    return found;
+}
+
 QList<Game::LaunchOption> VrPerfKit::preferredInstallCandidates(const Game *game, const QList<Game::LaunchOption> &all) const
 {
     // Several launch options of one game often lead to the same folder, and then there is nothing to choose between
@@ -243,11 +275,14 @@ void VrPerfKit::installModImpl(Game *game, const Game::LaunchOption &exe)
     const auto optiPath = optiDll.isEmpty() ? QString{} : QFileInfo{optiDll}.absoluteFilePath();
     const auto dllAbs = QFileInfo{dllDest}.absoluteFilePath();
 
-    // OptiScaler also occupies dxgi.dll; check for it even when a leftover vrperfkit.yml exists.
+    // OptiScaler as dxgi.dll takes the same file; check for it even when a leftover vrperfkit.yml exists. Under any other
+    // name it can stay. Kaon's record says which; without one, an OptiScaler.ini beside a dxgi.dll means it was put in
+    // by hand under that name.
     if (QFileInfo::exists(dllDest) && recordedPath != dllDest &&
-        ((!optiPath.isEmpty() && optiPath == dllAbs) || QFileInfo::exists(dir + "/OptiScaler.ini"_L1)))
+        (optiPath == dllAbs || (optiPath.isEmpty() && QFileInfo::exists(dir + "/OptiScaler.ini"_L1))))
     {
-        fail("%1 already has OptiScaler (also a dxgi.dll). Turn OptiScaler off for this game first."_L1.arg(exeName));
+        fail("%1 already has OptiScaler as dxgi.dll. Turn OptiScaler off for this game first, or give it another DLL "
+             "name."_L1.arg(exeName));
         return;
     }
     // A dxgi.dll with no config belongs to something else. Replacing it would break that tool.

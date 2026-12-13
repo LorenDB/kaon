@@ -551,7 +551,7 @@ QList<Mod *> GameStatus::modsWithLaunchOptions(Game *game) const
     for (const auto mod : extraMods(game))
         if (mod->isInstalledForGame(game))
             mods << mod;
-    mods.removeIf([](Mod *mod) { return mod->launchOptions().isEmpty(); });
+    mods.removeIf([game](Mod *mod) { return mod->launchOptionsForGame(game).isEmpty(); });
     return mods;
 }
 
@@ -568,7 +568,7 @@ QVariantMap GameStatus::launchOptionsStep(Game *game) const
     QStringList parts, conflicts, names;
     for (const auto mod : mods)
     {
-        parts << mod->launchOptions();
+        parts << mod->launchOptionsForGame(game);
         conflicts << mod->conflictingLaunchOptions();
         names << mod->displayName();
     }
@@ -710,7 +710,8 @@ QString GameStatus::summary(Game *game, int) const
     if (g == "ready"_L1)
     {
         // A tool that needs them and doesn't have them is not what keeps the game from VR
-        if (!mod->launchOptions().isEmpty() && findStep(game, "launchOptions"_L1).value("state"_L1).toString() == "warn"_L1)
+        if (!mod->launchOptionsForGame(game).isEmpty() &&
+            findStep(game, "launchOptions"_L1).value("state"_L1).toString() == "warn"_L1)
             return "Set launch options"_L1;
         for (const auto &value : steps(game))
         {
@@ -956,6 +957,8 @@ QVariantList GameStatus::tools(Game *game, int) const
         const bool on = mod->isInstalledForGame(game);
         const bool working = mod->isBusyForGame(game) || (release && isDownloading(mod, release));
         const auto hold = mod->installHoldReason(game);
+        // Another mod is the DLL this one would load through. Said up front, not after the switch is flipped.
+        const auto taken = on || working ? QString{} : mod->proxyDllConflictInGame(game);
 
         QString detail;
         if (!hold.isEmpty())
@@ -964,6 +967,8 @@ QVariantList GameStatus::tools(Game *game, int) const
             detail = mod->isBusyForGame(game) ? "Installing"_L1 : "Downloading"_L1;
         else if (on)
             detail = mod->installedNote();
+        else if (!taken.isEmpty())
+            detail = taken;
         else if (!release)
             detail = "Looking for a download"_L1;
 
@@ -973,9 +978,12 @@ QVariantList GameStatus::tools(Game *game, int) const
         rows << QVariantMap{{"mod"_L1, QVariant::fromValue(mod)},
                             {"on"_L1, on},
                             {"working"_L1, working},
-                            {"enabled"_L1, !held && !working && (on || release)},
+                            {"enabled"_L1, !held && !working && taken.isEmpty() && (on || release)},
                             {"detail"_L1, detail},
-                            {"update"_L1, QVariant::fromValue(on && !working ? mod->updateForGame(game) : nullptr)}};
+                            {"update"_L1, QVariant::fromValue(on && !working ? mod->updateForGame(game) : nullptr)},
+                            // Names the tool's DLL can take, and the one it has or will take. Only picked while it's off.
+                            {"dllChoices"_L1, mod->proxyDllChoices()},
+                            {"dllChoice"_L1, mod->proxyDllChoice(game)}};
     }
     return rows;
 }
@@ -1023,7 +1031,7 @@ QString GameStatus::launchOptions(const Game *game) const
     QStringList parts;
     // Nothing here changes the game. QML hands games over without const, and so the functions it calls take them that way.
     for (const auto mod : modsWithLaunchOptions(const_cast<Game *>(game)))
-        parts << mod->launchOptions();
+        parts << mod->launchOptionsForGame(game);
     return LaunchOptions::merge(parts);
 }
 
@@ -1193,6 +1201,30 @@ QList<Mod *> GameStatus::allMods() const
         return a->displayName() < b->displayName();
     });
     return list;
+}
+
+QString GameStatus::uninstallWarning(Game *game, const QString &key) const
+{
+    const auto mod = modForKey(key);
+    if (!game || !mod)
+        return {};
+
+    const auto preferred = preferredMod(game);
+    QStringList needing;
+    for (const auto other : ModsFilterModel::allMods())
+    {
+        if (other == mod || !other->dependencies().contains(mod))
+            continue;
+        // A mod that goes into the game needs it while it's there. One that is started alongside the game, like UEVR,
+        // needs it while it is how this game is played.
+        const bool uses = other->type() == Mod::Type::Installable ? other->isInstalledForGame(game) : other == preferred;
+        if (uses)
+            needing << other->displayName();
+    }
+    if (needing.isEmpty())
+        return {};
+    return "%1 %2 %3, and won't work until it's back."_L1.arg(
+        QLocale{}.createSeparatedList(needing), needing.size() == 1 ? "needs"_L1 : "need"_L1, mod->displayName());
 }
 
 void GameStatus::runStep(Game *game, const QString &key, bool secondary)

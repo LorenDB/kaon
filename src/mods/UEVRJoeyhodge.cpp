@@ -133,7 +133,7 @@ bool UEVRJoeyhodge::profileHasDll(const QUrl &source)
 
 QString UEVRJoeyhodge::importProfile(Game *game, const QUrl &source)
 {
-    const auto error = UevrProfiles::importProfile(game, source);
+    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
     if (!error.isEmpty())
         return error;
     Aptabase::instance()->track("import-uevr-joeyhodge-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});

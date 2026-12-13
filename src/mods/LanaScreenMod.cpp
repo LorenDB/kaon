@@ -339,6 +339,15 @@ bool LanaScreenMod::targetsGame(const Game *game) const
     return QFileInfo::exists(QDir::cleanPath(game->installDir() + '/'_L1 + exeName));
 }
 
+QStringList LanaScreenMod::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    Q_UNUSED(exe)
+    const auto dir = gameDirFor(game);
+    if (dir.isEmpty())
+        return {};
+    return {QFileInfo{Game::resolveWindowsPath(dir, "winhttp.dll"_L1)}.absoluteFilePath()};
+}
+
 bool LanaScreenMod::isInstalledForGame(const Game *game) const
 {
     // A background copy writes the plugin DLL before the rest of the payload has landed.

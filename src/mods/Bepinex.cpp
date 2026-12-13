@@ -316,6 +316,28 @@ void BepinexBuild::uninstallMod(Game *game)
     }
 }
 
+QStringList BepinexBuild::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game || exe.platform != Game::Platform::Windows)
+        return {};
+    return {QFileInfo{modInstallDirForGame(game, exe) + '/'_L1 + doorstopDll + ".dll"_L1}.absoluteFilePath()};
+}
+
+QStringList BepinexBuild::proxyDllsInGame(const Game *game) const
+{
+    // Whether or not Wine was told to load it: the file is there, and nothing else can be it
+    QStringList found;
+    for (const auto &exe : acceptableInstallCandidates(game))
+    {
+        if (!hasFilesFor(game, exe))
+            continue;
+        for (const auto &dll : proxyDllsFor(game, exe))
+            if (QFileInfo::exists(dll) && !found.contains(dll))
+                found << dll;
+    }
+    return found;
+}
+
 QMap<int, Game::LaunchOption> BepinexBuild::acceptableInstallCandidates(const Game *game) const
 {
     auto options = GitHubZipExtractorMod::acceptableInstallCandidates(game);

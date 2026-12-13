@@ -33,6 +33,9 @@ public:
     Game::Engines compatibleEngines() const final { return Game::Engine::UnknownEngine; }
     bool targetsGame(const Game *game) const final;
     bool isInstalledForGame(const Game *game) const final;
+    // The port's own loader, bin/x64/powrprof.dll
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final { return existingProxyDlls(game); }
     QString installHoldReason(const Game *game) const final;
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
     QVariantList softHints(const Game *game) const final;

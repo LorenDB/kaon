@@ -31,6 +31,9 @@ public:
         return game && game->store() == Game::Store::Steam && (game->id() == "620"_L1 || game->id() == "317400"_L1);
     }
     virtual bool isInstalledForGame(const Game *game) const override;
+    // The patched DXVK bin/d3d9.dll
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final { return existingProxyDlls(game); }
     QString configFileForGame(const Game *game) const final;
     QString shippedConfigMember() const final { return "VR/config.txt"_L1; }
     QByteArray readShippedConfig(const Game *game, QString *error) final;

@@ -491,11 +491,15 @@ Item {
                                                 const targetGame = view.game;
                                                 if (action === "uninstall" || action === "repair") {
                                                     const name = row.modelData.title;
+                                                    // Other mods in the game that stop working without this one
+                                                    const needed = targetGame ? GameStatus.uninstallWarning(targetGame, key) : "";
+                                                    const verb = action === "repair" ? "Remove" : "Uninstall";
                                                     Nav.confirm(action === "repair" ? "Remove " + name + " from this game?" :
                                                                                       "Uninstall " + name
                                                                                       + " from this game?",
-                                                                "This takes it off this game. You can install it again.",
-                                                                action === "repair" ? "Remove" : "Uninstall", () => {
+                                                                needed !== "" ? needed + " You can install it again." :
+                                                                                "This takes it off this game. You can install it again.",
+                                                                needed !== "" ? verb + " anyway" : verb, () => {
                                                                     if (targetGame)
                                                                         GameStatus.runStep(targetGame, key, true);
                                                                 }, true);

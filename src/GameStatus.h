@@ -97,6 +97,9 @@ public:
     Q_INVOKABLE QList<Game *> outdatedGames(Mod *mod, int revision = 0) const;
 
     Q_INVOKABLE void runStep(Game *game, const QString &key, bool secondary = false);
+    // Before the mod behind a step comes out of a game: the mods there that stop working without it, in a sentence.
+    // Empty when nothing there needs it.
+    Q_INVOKABLE QString uninstallWarning(Game *game, const QString &key) const;
     // Works through every step Kaon can do by itself, one after another
     Q_INVOKABLE void setUp(Game *game);
     Q_INVOKABLE bool canSetUp(Game *game, int revision = 0) const;

@@ -16,6 +16,7 @@
 #include "GamesFilterModel.h"
 #include "GitHub.h"
 #include "ModsFilterModel.h"
+#include "UevrProfiles.h"
 
 ModRelease::ModRelease(qint64 id,
                        QString name,
@@ -614,6 +615,9 @@ void Mod::launchMod(Game *game)
 
     Aptabase::instance()->track("launch-%1"_L1.arg(settingsGroup()),
                                 {{"version"_L1, currentRelease()->name()}, {"game"_L1, game->name()}});
+    // UEVR and its forks read one profile folder, and a fork must not start on settings another one wrote
+    if (supportsProfiles())
+        UevrProfiles::switchConfigTo(game, settingsGroup());
     launchModImpl(game);
 }
 
@@ -624,6 +628,8 @@ void Mod::autoLaunch(Game *game)
 
     Aptabase::instance()->track("launch-%1"_L1.arg(settingsGroup()),
                                 {{"version"_L1, currentRelease()->name()}, {"game"_L1, game->name()}, {"auto"_L1, true}});
+    if (supportsProfiles())
+        UevrProfiles::switchConfigTo(game, settingsGroup());
     autoLaunchImpl(game);
 }
 
@@ -664,7 +670,7 @@ void Mod::installMod(Game *game)
         fail("%1 has no executable that %2 can be installed for."_L1.arg(game->name(), displayName()));
         break;
     case 1:
-        installModImpl(game, exes.first());
+        installUnlessTaken(game, exes.first());
         break;
     default:
     {
@@ -674,12 +680,89 @@ void Mod::installMod(Game *game)
         auto m =
             new GameExecutablePickerModel{this, game, exes, [this, store, id](const Game::LaunchOption &exe) {
                                               if (auto *current = GamesFilterModel::instance()->gameByIdentity(store, id))
-                                                  installModImpl(current, exe);
+                                                  installUnlessTaken(current, exe);
                                           }};
         emit requestChooseLaunchOption(m);
         break;
     }
     }
+}
+
+void Mod::installUnlessTaken(Game *game, const Game::LaunchOption &exe)
+{
+    if (const auto conflict = proxyDllConflict(game, exe); !conflict.isEmpty())
+    {
+        fail(conflict);
+        return;
+    }
+    installModImpl(game, exe);
+}
+
+namespace
+{
+    // Wine finds DLLs without regard to case, so DXGI.dll and dxgi.dll are the same file to a game
+    QString proxyDllKey(const QString &path)
+    {
+        return QDir::cleanPath(QFileInfo{path}.absoluteFilePath()).toCaseFolded();
+    }
+} // namespace
+
+QStringList Mod::existingProxyDlls(const Game *game) const
+{
+    QStringList found;
+    if (!game || !isInstalledForGame(game))
+        return found;
+    for (const auto &exe : acceptableInstallCandidates(game))
+        for (const auto &path : proxyDllsFor(game, exe))
+            if (!found.contains(path) && QFileInfo::exists(path))
+                found << path;
+    return found;
+}
+
+QString Mod::proxyDllConflict(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game)
+        return {};
+    QHash<QString, QString> wanted;
+    for (const auto &path : proxyDllsFor(game, exe))
+        wanted.insert(proxyDllKey(path), path);
+    if (wanted.isEmpty())
+        return {};
+
+    for (const auto other : ModsFilterModel::allMods())
+    {
+        if (other == this || (!proxyLoader().isEmpty() && other->proxyLoader() == proxyLoader()))
+            continue;
+        for (const auto &path : other->proxyDllsInGame(game))
+        {
+            const auto it = wanted.constFind(proxyDllKey(path));
+            if (it == wanted.cend())
+                continue;
+            const auto file = QFileInfo{*it}.fileName();
+            auto message = "%1 already loads through %2 in %3's folder, and only one mod can. Turn %1 off for this "
+                           "game first"_L1.arg(other->displayName(), file, game->name());
+            if (proxyDllChoices().size() > 1)
+                message += ", or give %1 another DLL name"_L1.arg(displayName());
+            return message + '.'_L1;
+        }
+    }
+    return {};
+}
+
+QString Mod::proxyDllConflictInGame(const Game *game) const
+{
+    if (!game)
+        return {};
+    QString first;
+    for (const auto &exe : acceptableInstallCandidates(game))
+    {
+        const auto conflict = proxyDllConflict(game, exe);
+        if (conflict.isEmpty())
+            return {};
+        if (first.isEmpty())
+            first = conflict;
+    }
+    return first;
 }
 
 void Mod::uninstallMod(Game *game)

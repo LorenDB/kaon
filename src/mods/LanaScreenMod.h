@@ -17,6 +17,10 @@ public:
     Game::Engines compatibleEngines() const final { return Game::Engine::Unity; }
     bool targetsGame(const Game *game) const final;
     bool isInstalledForGame(const Game *game) const final;
+    // Doorstop's winhttp.dll, from the BepInEx these releases ship
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final { return existingProxyDlls(game); }
+    QString proxyLoader() const final { return "Doorstop"_L1; }
     QString installHoldReason(const Game *game) const final;
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
     QVariantList softHints(const Game *game) const final;

@@ -162,7 +162,7 @@ Column {
                         id: labels
 
                         anchors.left: parent.left
-                        anchors.right: updateButton.visible ? updateButton.left : toggle.left
+                        anchors.right: dllButton.visible ? dllButton.left : updateButton.visible ? updateButton.left : toggle.left
                         anchors.rightMargin: 14
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 1
@@ -204,6 +204,41 @@ Column {
                             visible: text !== ""
                             width: parent.width
                             wrapMode: Text.Wrap
+                        }
+                    }
+
+                    // The name the tool's DLL goes in under, for a tool that can take more than one. It only changes
+                    // while the tool is off.
+                    VButton {
+                        id: dllButton
+
+                        ToolTip.delay: 500
+                        ToolTip.text: row.modelData.on ? "Turn " + row.modelData.mod.name + " off to load it as another DLL"
+                                                       : "Load " + row.modelData.mod.name + " as another DLL"
+                        ToolTip.visible: hovered
+                        anchors.right: updateButton.visible ? updateButton.left : toggle.left
+                        anchors.rightMargin: 10
+                        anchors.verticalCenter: parent.verticalCenter
+                        enabled: !row.modelData.on && !row.modelData.working
+                        icon: "down"
+                        quiet: true
+                        small: true
+                        text: row.modelData.dllChoice
+                        visible: row.modelData.dllChoices.length > 1
+
+                        onClicked: dllMenu.open()
+
+                        GlassMenu {
+                            id: dllMenu
+
+                            actions: row.modelData.dllChoices.map(name => ({
+                                                                            "icon": name === row.modelData.dllChoice ? "check" : "",
+                                                                            "text": name,
+                                                                            "run": () => row.modelData.mod.setProxyDllChoice(panel.game, name)
+                                                                        }))
+                            width: 180
+                            x: dllButton.width - width
+                            y: dllButton.height + 4
                         }
                     }
 

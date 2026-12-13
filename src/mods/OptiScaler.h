@@ -27,6 +27,7 @@ public:
     QString homepage() const final { return "https://github.com/optiscaler/OptiScaler"_L1; }
     QString info() const final;
     QString launchOptions() const final;
+    QString launchOptionsForGame(const Game *game) const final;
     QString installedNote() const final
     {
         return "On for this game. Overlay with Insert; settings are in OptiScaler.ini."_L1;
@@ -46,6 +47,14 @@ public:
     QString configFileForGame(const Game *game) const final;
     QString shippedConfigMember() const final { return "OptiScaler.ini"_L1; }
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
+
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final;
+    // OptiScaler loads under any of several system DLL names. dxgi.dll suits most games; another name lets it share a
+    // game with something else that is dxgi.dll, such as VR Performance Toolkit.
+    QStringList proxyDllChoices() const final;
+    QString proxyDllChoice(const Game *game) const final;
+    void setProxyDllChoice(Game *game, const QString &name) final;
 
 public slots:
     void uninstallMod(Game *game) override;

@@ -31,6 +31,9 @@ public:
         return game && game->store() == Game::Store::Steam && game->id() == "400"_L1;
     }
     bool isInstalledForGame(const Game *game) const override;
+    // The patched DXVK bin/d3d9.dll
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final { return existingProxyDlls(game); }
     QString configFileForGame(const Game *game) const final;
     QString shippedConfigMember() const final { return "L4D2VR/config.txt"_L1; }
     QString installHoldReason(const Game *game) const override;

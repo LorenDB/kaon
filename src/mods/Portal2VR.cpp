@@ -122,6 +122,13 @@ QByteArray Portal2VR::readShippedConfig(const Game *game, QString *error)
     return bytes;
 }
 
+QStringList Portal2VR::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game)
+        return {};
+    return {QFileInfo{modInstallDirForGame(game, exe) + "/bin/d3d9.dll"_L1}.absoluteFilePath()};
+}
+
 bool Portal2VR::isInstalledForGame(const Game *game) const
 {
     if (!game)

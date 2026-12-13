@@ -62,6 +62,12 @@ QString Portal1VR::configFileForGame(const Game *game) const
     return {};
 }
 
+QStringList Portal1VR::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    Q_UNUSED(game)
+    return {QFileInfo{QFileInfo{exe.executable}.absolutePath() + "/bin/d3d9.dll"_L1}.absoluteFilePath()};
+}
+
 bool Portal1VR::isInstalledForGame(const Game *game) const
 {
     if (!game)

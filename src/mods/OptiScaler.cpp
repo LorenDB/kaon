@@ -40,6 +40,21 @@ namespace
         return options;
     }
 
+    // The names OptiScaler's wiki lists for its DLL, less winhttp.dll, which is BepInEx's, and dbghelp.dll, which Wine
+    // needs for crash reports. dxgi.dll comes first: it suits the most games.
+    const QStringList proxyNames{"dxgi.dll"_L1, "winmm.dll"_L1, "version.dll"_L1, "d3d12.dll"_L1, "wininet.dll"_L1};
+    const auto defaultProxy = "dxgi.dll"_L1;
+
+    // Where Kaon put OptiScaler's DLL in this game, while it is still there. Empty otherwise.
+    QString recordedDll(const Game *game)
+    {
+        QSettings settings;
+        settings.beginGroup("optiscaler"_L1);
+        settings.beginGroup(game->settingsId());
+        const auto recorded = settings.value("installedDll"_L1).toString();
+        return !recorded.isEmpty() && QFileInfo::exists(recorded) ? QFileInfo{recorded}.absoluteFilePath() : QString{};
+    }
+
     QString backupPath(const QString &dest)
     {
         return dest + ".kaon-bak"_L1;
@@ -157,8 +172,8 @@ namespace
                 parentDir.rmdir(parent);
     }
 
-    // Copy a tree from extracted/ into dest/, recording every file written. Skips OptiScaler.dll (placed as dxgi.dll
-    // separately) and leaves an existing OptiScaler.ini alone.
+    // Copy a tree from extracted/ into dest/, recording every file written. Skips OptiScaler.dll (placed under its
+    // proxy name separately) and leaves an existing OptiScaler.ini alone.
     bool copyTree(const QString &fromDir,
                   const QString &toDir,
                   const QSet<QString> &alreadyOurs,
@@ -209,16 +224,90 @@ OptiScaler *OptiScaler::create(QQmlEngine *, QJSEngine *)
 
 QString OptiScaler::info() const
 {
-    return "Works on its own or with UEVR AFW when the GPU has no native DLSS. Installs as dxgi.dll next to the game "
-           "(Unreal: Binaries/Win64) and sets WINEDLLOVERRIDES. Cannot be on at the same time as VR Performance "
-           "Toolkit, which also uses dxgi.dll. Overlay: Insert (Alt+Insert on some layouts); Page Up/Down for "
-           "stats. Games that need a different hook name (winmm, version, ...) still need a manual rename."_L1;
+    return "Works on its own or with UEVR AFW when the GPU has no native DLSS. Installs next to the game (Unreal: "
+           "Binaries/Win64) as dxgi.dll, or as winmm.dll, version.dll, d3d12.dll, or wininet.dll when the game "
+           "needs another name or something else already is dxgi.dll, such as VR Performance Toolkit. Overlay: Insert "
+           "(Alt+Insert on some layouts); Page Up/Down for stats."_L1;
 }
 
 QString OptiScaler::launchOptions() const
 {
     // Proton must load the game's dxgi.dll instead of the one it put in system32.
     return "WINEDLLOVERRIDES=\"dxgi=n,b\" %command%"_L1;
+}
+
+QString OptiScaler::launchOptionsForGame(const Game *game) const
+{
+    if (!game)
+        return launchOptions();
+    // The same, for whichever name OptiScaler has in this game
+    const auto stem = QFileInfo{proxyDllChoice(game)}.completeBaseName();
+    return "WINEDLLOVERRIDES=\"%1=n,b\" %command%"_L1.arg(stem);
+}
+
+QStringList OptiScaler::proxyDllChoices() const
+{
+    return proxyNames;
+}
+
+QString OptiScaler::proxyDllChoice(const Game *game) const
+{
+    if (!game)
+        return defaultProxy;
+    // Once it is in, the name it went in under is the one that counts
+    if (const auto recorded = recordedDll(game); !recorded.isEmpty())
+        return QFileInfo{recorded}.fileName().toLower();
+
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    const auto chosen = settings.value("proxyDll"_L1).toString();
+    return proxyNames.contains(chosen) ? chosen : defaultProxy;
+}
+
+void OptiScaler::setProxyDllChoice(Game *game, const QString &name)
+{
+    // A new name only means something before OptiScaler goes in. Moving it while it is there would strand the old file.
+    if (!game || !proxyNames.contains(name) || isInstalledForGame(game) || isBusyForGame(game))
+        return;
+
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    if (name == defaultProxy)
+        settings.remove("proxyDll"_L1);
+    else
+        settings.setValue("proxyDll"_L1, name);
+    // What turning it on would do in this game changed, and with it any conflict to show
+    emit installedInGameChanged(game);
+}
+
+QStringList OptiScaler::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game)
+        return {};
+    return {QFileInfo{game->windowsBinaryDir(exe) + '/'_L1 + proxyDllChoice(game)}.absoluteFilePath()};
+}
+
+QStringList OptiScaler::proxyDllsInGame(const Game *game) const
+{
+    if (!game)
+        return {};
+    if (const auto recorded = recordedDll(game); !recorded.isEmpty())
+        return {recorded};
+
+    // Installed before Kaon kept a record, which was always as dxgi.dll
+    QStringList found;
+    if (!isInstalledForGame(game))
+        return found;
+    for (const auto &exe : acceptableInstallCandidates(game))
+    {
+        const auto dir = game->windowsBinaryDir(exe);
+        if (const auto dll = QFileInfo{dir + "/dxgi.dll"_L1}.absoluteFilePath();
+            QFileInfo::exists(dll) && QFileInfo::exists(dir + "/OptiScaler.ini"_L1) && !found.contains(dll))
+            found << dll;
+    }
+    return found;
 }
 
 const QLoggingCategory &OptiScaler::logger() const
@@ -345,7 +434,8 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
     // Everything the worker needs is copied out here: the Game object lives on the UI thread and may be replaced by
     // a rescan while the copy runs. Settings stay on this thread too; QSettings objects must not cross threads.
     const auto dir = game->windowsBinaryDir(exe);
-    const auto dllDest = QFileInfo{dir + "/dxgi.dll"_L1}.absoluteFilePath();
+    const auto proxyName = proxyDllChoice(game);
+    const auto dllDest = QFileInfo{dir + '/'_L1 + proxyName}.absoluteFilePath();
     const auto iniDest = QFileInfo{dir + "/OptiScaler.ini"_L1}.absoluteFilePath();
     const auto exeName = QFileInfo{exe.executable}.fileName();
     const auto settingsId = game->settingsId();
@@ -375,6 +465,7 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
                              exe,
                              archive,
                              dir,
+                             proxyName,
                              dllDest,
                              iniDest,
                              exeName,
@@ -446,24 +537,28 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
             return;
         }
 
-        // Cyberpunk VR Port warns that a DXGI proxy (OptiScaler) fights over the same engine hooks.
-        if (QFileInfo::exists(dir + "/powrprof.dll"_L1) &&
+        const bool asDxgi = proxyName == defaultProxy;
+        const auto otherName = "Choose another DLL name for OptiScaler, or remove that file and try again."_L1;
+        // Cyberpunk VR Port warns that another DXGI proxy fights over the same engine hooks (see its hints, which look
+        // for a second dxgi.dll). Under another name OptiScaler doesn't take that file.
+        if (asDxgi && QFileInfo::exists(dir + "/powrprof.dll"_L1) &&
             QFileInfo::exists(QDir::cleanPath(dir + "/../../cyberpunkvrport/cyberpunkvrport.dll"_L1)))
         {
             done(false,
-                 "%1 has Cyberpunk VR Port installed, which conflicts with OptiScaler's dxgi.dll hook."_L1.arg(exeName),
+                 "%1 has Cyberpunk VR Port installed, which conflicts with OptiScaler as dxgi.dll. Choose another DLL "
+                 "name for OptiScaler."_L1.arg(exeName),
                  {},
                  {},
                  false);
             return;
         }
-        // VR Performance Toolkit also installs a dxgi.dll. They cannot share the slot. The recorded path was read
-        // on the UI thread before this worker started.
-        if (QFileInfo::exists(dir + "/vrperfkit.yml"_L1) && QFileInfo::exists(dllDest) && recordedPath != dllDest)
+        // VR Performance Toolkit put in by hand, which Kaon has no record of. One Kaon installed was caught before
+        // this started. The recorded path was read on the UI thread before this worker started.
+        if (asDxgi && QFileInfo::exists(dir + "/vrperfkit.yml"_L1) && QFileInfo::exists(dllDest) && recordedPath != dllDest)
         {
             done(false,
-                 "%1 already has VR Performance Toolkit (also a dxgi.dll). Turn that off for this game first."_L1.arg(
-                     exeName),
+                 "%1 already has VR Performance Toolkit, which is dxgi.dll too. Turn that off for this game first, or "
+                 "choose another DLL name for OptiScaler."_L1.arg(exeName),
                  {},
                  {},
                  false);
@@ -472,7 +567,7 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
         if (QFileInfo::exists(dllDest) && !QFileInfo::exists(iniDest) && recordedPath != dllDest)
         {
             done(false,
-                 "%1 already has a dxgi.dll that isn't OptiScaler. Remove that file and try again."_L1.arg(exeName),
+                 "%1 already has a %2 that isn't OptiScaler. %3"_L1.arg(exeName, QFileInfo{dllDest}.fileName(), otherName),
                  {},
                  {},
                  false);
@@ -505,7 +600,11 @@ void OptiScaler::installModImpl(Game *game, const Game::LaunchOption &exe)
         if (!placeFile(sourceDll, dllDest, alreadyOurs, &written, &backedUp))
         {
             discardWritten();
-            done(false, "Couldn't place dxgi.dll next to %1. Quit the game and try again."_L1.arg(exeName), {}, {}, false);
+            done(false,
+                 "Couldn't place %1 next to %2. Quit the game and try again."_L1.arg(QFileInfo{dllDest}.fileName(), exeName),
+                 {},
+                 {},
+                 false);
             return;
         }
 

@@ -41,6 +41,8 @@ public:
     QString configFileForGame(const Game *game) const final;
     QString shippedConfigMember() const final { return "vrperfkit.yml"_L1; }
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const final;
+    QStringList proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const final;
+    QStringList proxyDllsInGame(const Game *game) const final;
 
 public slots:
     void uninstallMod(Game *game) override;

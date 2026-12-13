@@ -129,6 +129,15 @@ bool CyberpunkVR::targetsGame(const Game *game) const
     return !cyberpunkGameRoot(game).isEmpty();
 }
 
+QStringList CyberpunkVR::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    Q_UNUSED(exe)
+    const auto root = cyberpunkGameRoot(game);
+    if (root.isEmpty())
+        return {};
+    return {QFileInfo{Game::resolveWindowsPath(root, "bin/x64/powrprof.dll"_L1)}.absoluteFilePath()};
+}
+
 bool CyberpunkVR::isInstalledForGame(const Game *game) const
 {
     // Background extraction writes powrprof.dll and cyberpunkvrport.dll before the rest of the archive finishes.

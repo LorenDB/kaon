@@ -459,7 +459,7 @@ bool CustomUEVR::profileHasDll(const QUrl &source)
 
 QString CustomUEVR::importProfile(Game *game, const QUrl &source)
 {
-    const auto error = UevrProfiles::importProfile(game, source);
+    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
     if (!error.isEmpty())
         return error;
     Aptabase::instance()->track("import-custom-uevr-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});

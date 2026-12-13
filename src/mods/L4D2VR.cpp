@@ -92,6 +92,13 @@ QString L4D2VR::configFileForGame(const Game *game) const
     return {};
 }
 
+QStringList L4D2VR::proxyDllsFor(const Game *game, const Game::LaunchOption &exe) const
+{
+    if (!game)
+        return {};
+    return {QFileInfo{modInstallDirForGame(game, exe) + "/d3d9.dll"_L1}.absoluteFilePath()};
+}
+
 bool L4D2VR::isInstalledForGame(const Game *game) const
 {
     if (!game)

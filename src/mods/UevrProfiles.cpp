@@ -3,12 +3,17 @@
 #include <algorithm>
 #include <memory>
 
+#include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
 #include <QFileInfo>
 #include <QLoggingCategory>
+#include <QRegularExpression>
+#include <QSaveFile>
 #include <QSet>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QTemporaryDir>
 
 #include "Archive.h"
@@ -225,6 +230,75 @@ namespace
         for (const auto &file : backups)
             QFile::remove(file + ".kaon-bak"_L1);
     }
+
+    // Which variant's settings a game's profile folders hold now. Kept by game rather than by folder, because UEVR
+    // makes the folder on first launch, after Kaon has already looked.
+    QString configOwnerKey(const Game *game)
+    {
+        return "uevrConfigOwner/"_L1 + game->settingsId();
+    }
+
+    // Where the settings of variants that aren't running are kept for one profile folder: outside the prefix, so they
+    // never end up in a profile someone exports and shares
+    QString asideDir(const QString &profileDir)
+    {
+        const auto key = QCryptographicHash::hash(QDir::cleanPath(profileDir).toUtf8(), QCryptographicHash::Sha1);
+        return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/uevr-configs/"_L1 +
+               QString::fromLatin1(key.toHex().left(16));
+    }
+
+    // config.txt in a profile folder, spelled however the folder spells it
+    QString configIn(const QString &profileDir)
+    {
+        for (const auto &entry : QDir{profileDir}.entryList(QDir::Files))
+            if (entry.compare("config.txt"_L1, Qt::CaseInsensitive) == 0)
+                return profileDir + '/'_L1 + entry;
+        return profileDir + "/config.txt"_L1;
+    }
+
+    bool replaceWithCopy(const QString &from, const QString &to)
+    {
+        QFile source{from};
+        QSaveFile target{to};
+        if (!source.open(QIODevice::ReadOnly) || !QDir{}.mkpath(QFileInfo{to}.absolutePath()) ||
+            !target.open(QIODevice::WriteOnly))
+            return false;
+        const auto bytes = source.readAll();
+        return target.write(bytes) == bytes.size() && target.commit();
+    }
+
+    // Settings one variant wrote that another can't read. Only AFW has rendering method 3 (Alternate Frame Warping).
+    // A custom build may be any fork, so it is trusted with whatever is there.
+    void dropUnreadableSettings(const QString &config, const QString &variant)
+    {
+        if (variant == "uevr-afw"_L1 || variant == "uevr-custom"_L1)
+            return;
+        QFile file{config};
+        if (!file.open(QIODevice::ReadOnly))
+            return;
+        const auto text = QString::fromUtf8(file.readAll());
+        file.close();
+
+        static const QRegularExpression method{R"(^\s*VR_RenderingMethod\s*=\s*(\d+)\s*$)"_L1};
+        QStringList kept;
+        bool dropped = false;
+        for (const auto &line : text.split('\n'_L1))
+        {
+            const auto match = method.match(line.endsWith('\r'_L1) ? line.chopped(1) : line);
+            if (match.hasMatch() && match.captured(1).toInt() > 2)
+            {
+                dropped = true;
+                continue;
+            }
+            kept << line;
+        }
+        if (!dropped)
+            return;
+        QSaveFile out{config};
+        const auto bytes = kept.join('\n'_L1).toUtf8();
+        if (out.open(QIODevice::WriteOnly) && out.write(bytes) == bytes.size() && out.commit())
+            qCInfo(UevrProfilesLog) << "Dropped AFW's rendering method from" << config << "for" << variant;
+    }
 } // namespace
 
 QStringList UevrProfiles::profileDirsForGame(const Game *game, bool create, QString *error)
@@ -325,7 +399,7 @@ bool UevrProfiles::zipContainsDll(const QString &localPath)
     return false;
 }
 
-QString UevrProfiles::importProfile(Game *game, const QUrl &source)
+QString UevrProfiles::importProfile(Game *game, const QUrl &source, const QString &variant)
 {
     const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
     const QFileInfo picked{local};
@@ -403,8 +477,7 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
     QStringList previousDirs;
     for (const auto &dir : dirs)
     {
-        const auto topEntries =
-            QDir{dir}.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        const auto topEntries = QDir{dir}.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
         for (const auto &name : topEntries)
         {
             if (name.compare("plugins"_L1, Qt::CaseInsensitive) == 0 ||
@@ -462,12 +535,17 @@ QString UevrProfiles::importProfile(Game *game, const QUrl &source)
         if (QDir d{oldDir}; d.exists() && d.isEmpty())
             d.rmdir(oldDir);
 
+    // Every UEVR build starts from the profile now, not from settings put aside before it came
+    forgetOtherConfigs(game, variant);
     qCInfo(UevrProfilesLog) << "Imported UEVR profile" << picked.fileName() << "for" << (game ? game->name() : QString{});
     return {};
 }
 
 QString UevrProfiles::removeProfile(Game *game)
 {
+    // Settings put aside for another build would otherwise come back the next time that one starts. Forgotten first,
+    // while the folders they are filed under are still there to name them.
+    forgetOtherConfigs(game);
     bool removedAny = false;
     for (const auto &dir : profileDirsForGame(game, false))
     {
@@ -502,4 +580,51 @@ QString UevrProfiles::manageHoldReason(const Game *game)
     if (UevrPlugins::exeStems(game).isEmpty())
         return "UEVR profiles attach to a game's Windows build, and this game doesn't ship one Kaon can find."_L1;
     return {};
+}
+
+void UevrProfiles::switchConfigTo(const Game *game, const QString &variant)
+{
+    if (!game || variant.isEmpty())
+        return;
+    QSettings settings;
+    const auto owner = settings.value(configOwnerKey(game)).toString();
+    if (owner == variant)
+        return;
+
+    for (const auto &dir : profileDirsForGame(game, false))
+    {
+        const auto config = configIn(dir);
+        const auto aside = asideDir(dir);
+        // Settings Kaon never saw a variant write are nobody's to put aside
+        if (!owner.isEmpty() && QFileInfo::exists(config) && !replaceWithCopy(config, aside + '/'_L1 + owner + ".txt"_L1))
+        {
+            qCWarning(UevrProfilesLog) << "Could not put" << config << "aside for" << owner << "; leaving it in place";
+            continue;
+        }
+
+        const auto own = aside + '/'_L1 + variant + ".txt"_L1;
+        if (QFileInfo::exists(own))
+        {
+            if (replaceWithCopy(own, config))
+                qCInfo(UevrProfilesLog) << "Brought back" << variant << "settings in" << dir;
+            else
+                qCWarning(UevrProfilesLog) << "Could not bring back" << variant << "settings in" << dir;
+        }
+        else if (QFileInfo::exists(config))
+            dropUnreadableSettings(config, variant);
+    }
+    settings.setValue(configOwnerKey(game), variant);
+}
+
+void UevrProfiles::forgetOtherConfigs(const Game *game, const QString &variant)
+{
+    if (!game)
+        return;
+    for (const auto &dir : profileDirsForGame(game, false))
+        QDir{asideDir(dir)}.removeRecursively();
+    QSettings settings;
+    if (variant.isEmpty())
+        settings.remove(configOwnerKey(game));
+    else
+        settings.setValue(configOwnerKey(game), variant);
 }
