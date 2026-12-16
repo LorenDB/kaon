@@ -14,6 +14,9 @@ namespace
     // How often to look for the game's binary, and how long before giving up and counting down anyway
     const auto pollIntervalMs = 500;
     const auto maxPollAttempts = 240; // 120 seconds
+    // How long the game may be out of sight during the countdown before it counts as quit. A launcher that starts the
+    // game proper and exits can leave a moment with neither running.
+    const auto maxMissedPolls = 6; // 3 seconds
 
     // Whether one of the Windows binaries UEVR would inject into is running in the game's prefix.
     // Falls back to any Wine process in the prefix when the game has no Windows executable Kaon can name.
@@ -45,6 +48,11 @@ Launcher::Launcher(QObject *parent)
 
     m_poll.setInterval(pollIntervalMs);
     connect(&m_poll, &QTimer::timeout, this, [this] {
+        if (m_game && m_phase == Countdown)
+        {
+            watchCountdown();
+            return;
+        }
         if (!m_game || m_phase != WaitingForGame)
         {
             m_poll.stop();
@@ -53,6 +61,7 @@ Launcher::Launcher(QObject *parent)
         if (gameBinaryRunning(m_game))
         {
             qCInfo(LauncherLog) << "Saw" << m_game->name() << "running";
+            m_sawGame = true;
             onGameReady();
             return;
         }
@@ -78,21 +87,25 @@ void Launcher::play(Game *game)
     if (group != "ready"_L1 && group != "native"_L1)
         return;
 
+    const auto mod = group == "native"_L1 ? nullptr : status->preferredMod(game);
+    // Installed mods and native VR only need the game itself. Kaon has nothing to do for one it can't start, and
+    // whatever is on show from an earlier launch stays as it was.
+    const bool gameOnly = !mod || mod->type() == Mod::Type::Installable;
+    if (gameOnly && !game->canLaunch())
+    {
+        emit status->noticed("Kaon can't start %1. Start it from its launcher."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
+
     m_game = game;
-    m_mod = group == "native"_L1 ? nullptr : status->preferredMod(game);
+    m_mod = mod;
     m_dismiss.stop();
     m_tick.stop();
     m_poll.stop();
+    m_sawGame = false;
 
-    // Installed mods and native VR only need the game itself
-    if (!m_mod || m_mod->type() == Mod::Type::Installable)
+    if (gameOnly)
     {
-        if (!game->canLaunch())
-        {
-            m_game.clear();
-            m_mod.clear();
-            return;
-        }
         game->launch();
         setPhase(GameStarting);
         m_dismiss.start(8000);
@@ -111,6 +124,7 @@ void Launcher::play(Game *game)
     // The game may already be running from an earlier start
     if (gameBinaryRunning(m_game))
     {
+        m_sawGame = true;
         onGameReady();
         return;
     }
@@ -199,6 +213,31 @@ void Launcher::startCountdown()
     emit remainingChanged();
     setPhase(Countdown);
     m_tick.start();
+    // A game that was seen running is watched until the mod opens, so one that crashes or is quit doesn't get an
+    // injector opened (or with --attach, left waiting) for nothing. One never seen can't be told apart from one Kaon
+    // can't see, so its countdown runs out regardless.
+    m_missedPolls = 0;
+    if (m_sawGame)
+        m_poll.start();
+}
+
+void Launcher::watchCountdown()
+{
+    if (gameBinaryRunning(m_game))
+    {
+        m_missedPolls = 0;
+        return;
+    }
+    if (++m_missedPolls < maxMissedPolls)
+        return;
+
+    qCInfo(LauncherLog) << m_game->name() << "quit during the countdown; not opening"
+                        << (m_mod ? m_mod->displayName() : QString{});
+    const auto text = m_mod ? "%1 closed before %2 opened, so Kaon stopped."_L1.arg(m_game->name(), m_mod->displayName()) :
+                              "%1 closed before the mod opened, so Kaon stopped."_L1.arg(m_game->name());
+    stop();
+    const auto status = GameStatus::instance();
+    emit status->noticed(text, "warn"_L1);
 }
 
 void Launcher::onGameReady()

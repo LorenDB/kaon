@@ -19,7 +19,9 @@ class GamesFilterModel : public QSortFilterProxyModel
     Q_PROPERTY(Game::Stores storeFilter READ storeFilter NOTIFY storeFilterChanged FINAL)
     Q_PROPERTY(QString search READ search WRITE setSearch NOTIFY searchChanged FINAL)
     Q_PROPERTY(bool scanning READ scanning NOTIFY scanningChanged FINAL)
-    // Goes up when the unfiltered library changes. Bindings that call library() read this so they run again.
+    // Goes up when the unfiltered library changes: games found, added or removed, or a rescan's new objects. Bindings
+    // that call library() read this so they run again, and what is worked out about each game is redone on it. Search,
+    // filters and sorting leave it alone.
     Q_PROPERTY(int libraryRevision READ libraryRevision NOTIFY libraryRevisionChanged FINAL)
     // Goes up whenever one of the filters above is switched. QML can't read the flags themselves, so a binding that
     // asks isEngineFilterSet() and friends passes this as the last argument to be run again when the answer changes.
@@ -101,7 +103,8 @@ signals:
     void libraryRevisionChanged();
     void filterRevisionChanged();
     // Emitted whenever games() would return something different. Once per burst, from the event loop: one filter
-    // change arrives as many separate row insertions and removals.
+    // change arrives as many separate row insertions and removals. A search keystroke or a new sort order is enough;
+    // libraryRevisionChanged is the one for the games themselves changing.
     void gamesChanged();
 
     void sortTypeChanged(GamesFilterModel::SortType sortType);

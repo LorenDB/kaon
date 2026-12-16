@@ -75,6 +75,8 @@ private:
     void launchModNow();
     // The game's binary is up: inject now with auto-attach, or count down to a manual open
     void onGameReady();
+    // During the countdown: stops it once the game has been gone for a few looks
+    void watchCountdown();
 
     QPointer<Game> m_game;
     QPointer<Mod> m_mod;
@@ -84,5 +86,8 @@ private:
     QTimer m_tick;
     QTimer m_poll;
     int m_pollAttempts{0};
+    // Whether this launch has seen the game's binary running, and how many looks in a row since haven't
+    bool m_sawGame{false};
+    int m_missedPolls{0};
     QTimer m_dismiss;
 };

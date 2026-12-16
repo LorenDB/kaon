@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <iterator>
+#include <optional>
 
 namespace
 {
@@ -98,9 +99,71 @@ namespace
         return name + "=\""_L1 + escaped + '"'_L1;
     }
 
+    // Whether the shell would expand anything in a word the player wrote: $ or a backtick outside single quotes, or a
+    // ~ where an assignment takes it for the home folder. Kaon keeps such words exactly as they are.
+    bool expands(const QString &word)
+    {
+        QChar quote;
+        for (qsizetype i = 0; i < word.size(); ++i)
+        {
+            const auto c = word.at(i);
+            if (quote == u'\'')
+            {
+                if (c == quote)
+                    quote = QChar{};
+                continue;
+            }
+            if (c == u'\\')
+                ++i;
+            else if (c == u'$' || c == u'`')
+                return true;
+            else if (c == u'"')
+                quote = quote.isNull() ? c : QChar{};
+            else if (c == u'\'' && quote.isNull())
+                quote = c;
+            else if (c == u'~' && quote.isNull() && (i == 0 || word.at(i - 1) == u':'))
+                return true;
+        }
+        return false;
+    }
+
+    // Whether a word ends by closing a double-quoted stretch, as in X="a b"
+    bool endsInDoubleQuotes(const QString &word)
+    {
+        QChar quote;
+        bool closed = false;
+        for (qsizetype i = 0; i < word.size(); ++i)
+        {
+            const auto c = word.at(i);
+            closed = false;
+            if (!quote.isNull())
+            {
+                if (quote == u'"' && c == u'\\')
+                    ++i;
+                else if (c == quote)
+                {
+                    closed = quote == u'"';
+                    quote = QChar{};
+                }
+            }
+            else if (c == u'\\')
+                ++i;
+            else if (c == u'"' || c == u'\'')
+                quote = c;
+        }
+        return closed;
+    }
+
+    // "-1" and "+0.5" are values, not flags: "+fps_max -1" is one setting
+    bool isNumber(const QString &token)
+    {
+        static const QRegularExpression number{R"(^[+-]?(\d+\.?\d*|\.\d+)$)"_L1};
+        return number.match(token).hasMatch();
+    }
+
     bool isFlag(const QString &token)
     {
-        return token.startsWith(u'-') || token.startsWith(u'+');
+        return (token.startsWith(u'-') || token.startsWith(u'+')) && !isNumber(token);
     }
 
     // "-width" for the unit "-width 1280"
@@ -241,43 +304,88 @@ namespace
         }
         return false;
     }
+
+    // NAME=value as (NAME, value as written). Empty for a word that isn't an assignment.
+    std::optional<std::pair<QString, QString>> assignmentIn(const QString &word)
+    {
+        static const QRegularExpression variable{R"(^([A-Za-z_][A-Za-z0-9_]*)=(.*)$)"_L1,
+                                                 QRegularExpression::DotMatchesEverythingOption};
+        const auto match = variable.match(word);
+        if (!match.hasMatch())
+            return std::nullopt;
+        return std::pair{match.captured(1), match.captured(2)};
+    }
+
+    // Launch options as the words they were written with, quotes and all
+    struct Words
+    {
+        // Everything before %command%
+        QStringList prefix;
+        // How many of those set variables: the shell reads NAME=value words as variables up to the first word that
+        // isn't one, and a leading bare `env` (without flags), common in Steam launch options, does the same. The
+        // wrapper, e.g. "gamemoderun", starts after them.
+        qsizetype variablesEnd = 0;
+        QStringList arguments;
+        bool hasCommand = false;
+    };
+
+    Words split(const QString &text)
+    {
+        Words out;
+        const auto at = text.indexOf(command, 0, Qt::CaseInsensitive);
+        out.hasCommand = at >= 0;
+        out.arguments = tokens(at < 0 ? text : text.mid(at + command.size()));
+        if (at < 0)
+            return out;
+
+        out.prefix = tokens(text.left(at));
+        qsizetype i = 0;
+        if (out.prefix.size() > 1 && out.prefix.constFirst() == "env"_L1 && !out.prefix.at(1).startsWith(u'-'))
+            ++i;
+        while (i < out.prefix.size() && assignmentIn(out.prefix.at(i)))
+            ++i;
+        out.variablesEnd = i;
+        return out;
+    }
+
+    // The player's WINEDLLOVERRIDES word with the DLLs in spec added. A plain list becomes one list. One that expands
+    // something, like "$WINEDLLOVERRIDES;xinput1_3=n,b", keeps that and gets spec on the end, where Wine reads it last
+    // and so lets it decide.
+    QString withOverrides(const QString &word, const QString &spec)
+    {
+        const auto raw = word.mid(word.indexOf(u'=') + 1);
+        const auto value = unquoted(raw);
+        if (overridesCover(value, spec))
+            return word;
+        if (!expands(raw))
+            return assignment(dllOverrides, mergeOverrides(value, spec));
+        if (endsInDoubleQuotes(raw))
+        {
+            const auto inside = raw.chopped(1);
+            return dllOverrides + u'=' + inside + (inside.endsWith(u';') ? QString{} : ";"_L1) + spec + u'"';
+        }
+        return dllOverrides + u'=' + raw + "\";"_L1 + spec + u'"';
+    }
 } // namespace
 
 LaunchOptions::Parsed LaunchOptions::parse(const QString &text)
 {
+    const auto words = split(text);
     Parsed out;
-    const auto at = text.indexOf(command, 0, Qt::CaseInsensitive);
-    out.hasCommand = at >= 0;
-    out.arguments = tokens(at < 0 ? text : text.mid(at + command.size()));
-    if (at < 0)
-        return out;
-
-    // The shell reads NAME=value words as variables up to the first word that isn't one. A leading bare `env`
-    // prefix (without flags) does the same thing and is common in Steam launch options.
-    static const QRegularExpression variable{R"(^([A-Za-z_][A-Za-z0-9_]*)=(.*)$)"_L1,
-                                             QRegularExpression::DotMatchesEverythingOption};
-    const auto prefixTokens = tokens(text.left(at));
-    QStringList wrapper;
-    for (qsizetype i = 0; i < prefixTokens.size(); ++i)
+    out.hasCommand = words.hasCommand;
+    out.arguments = words.arguments;
+    for (qsizetype i = 0; i < words.variablesEnd; ++i)
     {
-        const auto &token = prefixTokens.at(i);
-        if (wrapper.isEmpty() && out.env.isEmpty() && token == "env"_L1 && i + 1 < prefixTokens.size() &&
-            !prefixTokens.at(i + 1).startsWith(u'-'))
-            continue;
-        const auto match = wrapper.isEmpty() ? variable.match(token) : QRegularExpressionMatch{};
-        if (!match.hasMatch())
-        {
-            wrapper << token;
-            continue;
-        }
-        const auto name = match.captured(1);
-        const auto value = unquoted(match.captured(2));
+        const auto variable = assignmentIn(words.prefix.at(i));
+        if (!variable)
+            continue; // the leading env
+        const auto &[name, raw] = *variable;
         // The shell keeps the last value a variable is given
         if (!out.env.contains(name))
             out.envNames << name;
-        out.env.insert(name, value);
+        out.env.insert(name, unquoted(raw));
     }
-    out.wrapper = wrapper.join(u' ');
+    out.wrapper = words.prefix.mid(words.variablesEnd).join(u' ');
     return out;
 }
 
@@ -287,6 +395,7 @@ QString LaunchOptions::merge(const QStringList &parts)
     QHash<QString, QString> env;
     QString wrapper;
     QStringList argumentUnits;
+    QStringList argumentTokens;
 
     for (const auto &part : parts)
     {
@@ -303,9 +412,17 @@ QString LaunchOptions::merge(const QStringList &parts)
         }
         if (wrapper.isEmpty())
             wrapper = parsed.wrapper;
+        // What an earlier part asks for isn't asked twice. A part's own arguments all stay, repeats and all: the second
+        // -1 in "+fps_max -1 +cl_foo -1" is a value of its own.
+        const auto earlier = argumentTokens;
         for (const auto &unit : units(parsed.arguments))
-            if (!argumentUnits.contains(unit, Qt::CaseInsensitive))
-                argumentUnits << unit;
+        {
+            const auto unitTokens = tokens(unit);
+            if (containsSequence(earlier, unitTokens))
+                continue;
+            argumentUnits << unit;
+            argumentTokens += unitTokens;
+        }
     }
     return compose(envNames, env, wrapper, argumentUnits);
 }
@@ -375,35 +492,85 @@ QString LaunchOptions::combined(const QString &current, const QString &required,
     if (current.trimmed().isEmpty() || !isSimple(current))
         return merge({required});
 
-    auto parsed = parse(current);
+    // The player's words stay as they were written, so "$HOME/logs" and "~/x" still mean what they did. Only what the
+    // mod needs is added or taken out.
+    const auto have = split(current);
     const auto wanted = parse(required);
-    const auto wantedUnits = units(wanted.arguments);
+    auto variables = have.prefix.mid(0, have.variablesEnd);
+    auto wrapper = have.prefix.mid(have.variablesEnd);
+    const auto nameOf = [](const QString &word) {
+        const auto variable = assignmentIn(word);
+        return variable ? variable->first : QString{};
+    };
 
+    // A variable the mod sets takes the mod's value. The DLL overrides are added to instead.
+    for (const auto &name : wanted.envNames)
+        if (name != dllOverrides)
+            variables.removeIf([&](const QString &word) { return nameOf(word) == name; });
+    QStringList added;
+    for (const auto &name : wanted.envNames)
+    {
+        const auto value = wanted.env.value(name);
+        // The shell goes by the last one
+        auto it =
+            std::find_if(variables.rbegin(), variables.rend(), [&](const QString &word) { return nameOf(word) == name; });
+        if (name == dllOverrides && it != variables.rend())
+            *it = withOverrides(*it, value);
+        else
+            added << assignment(name, value);
+    }
+    // After the player's variables and before the wrapper, which would take them for a command
+    variables += added;
+    if (wrapper.isEmpty() && !wanted.wrapper.isEmpty())
+        wrapper = tokens(wanted.wrapper);
+
+    const auto wantedUnits = units(wanted.arguments);
     QStringList kept;
-    for (const auto &unit : units(parsed.arguments))
+    QStringList keptTokens;
+    for (const auto &unit : units(have.arguments))
     {
         const auto flag = flagOf(unit);
         if (conflicts.contains(flag, Qt::CaseInsensitive))
             continue;
         // "-width 1920" makes way for the mod's "-width 1280". Leaving both in would leave it to the game which one counts.
         const bool replaced =
-            isFlag(flag) && std::any_of(wantedUnits.cbegin(), wantedUnits.cend(), [&flag](const QString &wantedUnit) {
-                return flagOf(wantedUnit).compare(flag, Qt::CaseInsensitive) == 0;
+            isFlag(flag) && std::any_of(wantedUnits.cbegin(), wantedUnits.cend(), [&](const QString &wantedUnit) {
+                return flagOf(wantedUnit).compare(flag, Qt::CaseInsensitive) == 0 && tokens(wantedUnit) != tokens(unit);
             });
-        if (!replaced)
+        if (replaced)
+            continue;
+        kept << unit;
+        keptTokens += tokens(unit);
+    }
+    // Never the player's own arguments, even repeated ones, are taken out as duplicates. Only what the mod asks for and
+    // they already have isn't added again.
+    for (const auto &unit : wantedUnits)
+        if (const auto unitTokens = tokens(unit); !containsSequence(keptTokens, unitTokens))
+        {
             kept << unit;
-    }
+            keptTokens += unitTokens;
+        }
 
-    // The same goes for a variable the mod sets, except the DLL overrides, which are added to
-    for (const auto &name : wanted.envNames)
-    {
-        if (name != dllOverrides && parsed.env.remove(name) > 0)
-            parsed.envNames.removeAll(name);
-    }
+    const auto prefix = variables + wrapper;
+    const auto arguments = kept.join(u' ');
+    // Steam appends options without %command% to the game's own command line. They need it once a variable has to go
+    // in front, and keep it where the player wrote it.
+    if (prefix.isEmpty() && !have.hasCommand)
+        return arguments;
+    QStringList bits = prefix;
+    bits << command;
+    if (!arguments.isEmpty())
+        bits << arguments;
+    return bits.join(u' ');
+}
 
-    // Options without %command% are arguments only. They need it once a variable has to go in front.
-    auto cleaned = compose(parsed.envNames, parsed.env, parsed.wrapper, kept);
-    if (!parsed.hasCommand && !kept.isEmpty())
-        cleaned = command + ' '_L1 + cleaned;
-    return merge({cleaned, required});
+QList<std::pair<QString, QString>> LaunchOptions::overriddenDlls(const QString &value)
+{
+    Overrides modes;
+    absorbOverrides(modes, value);
+    QList<std::pair<QString, QString>> out;
+    for (const auto &[mode, dlls] : std::as_const(modes))
+        for (const auto &dll : dlls)
+            out.push_back({dll, mode});
+    return out;
 }

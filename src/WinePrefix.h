@@ -35,6 +35,16 @@ namespace WinePrefix
     // The environment of a Wine process running in the prefix, the wineserver's when there is one. Empty when
     // nothing runs there.
     QHash<QString, QString> runningEnvironment(const Game *game);
+    struct RunningWine
+    {
+        // As above
+        QHash<QString, QString> environment;
+        // The wine of the build that process belongs to, which is the one another program has to be started with to
+        // join it: a wine from another build stops with "version mismatch". Empty when Kaon can't tell.
+        QString wineBinary;
+    };
+    // Both from one look at the running processes
+    RunningWine runningWine(const Game *game);
     QHash<QString, QString> environmentOfProcess(qint64 pid);
 
     // Why the registry can't be edited right now, as a sentence for the user. Empty when it can.

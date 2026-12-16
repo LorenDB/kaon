@@ -31,8 +31,13 @@ namespace LaunchOptions
     bool covers(const QString &current, const QString &required, const QStringList &conflicts = {});
 
     // current with required added and the conflicting arguments taken out. Just required when current is not simple.
+    // What the player wrote stays as written, variables like $HOME included; only values Kaon adds are quoted by Kaon.
     QString combined(const QString &current, const QString &required, const QStringList &conflicts = {});
 
     // The conflicting arguments that current contains
     QStringList conflictsIn(const QString &current, const QStringList &conflicts);
+
+    // The DLLs a WINEDLLOVERRIDES value names, each with the load order Wine ends up giving it ("n,b", "native", "b",
+    // or empty for a DLL turned off), e.g. ("dxgi", "n,b")
+    QList<std::pair<QString, QString>> overriddenDlls(const QString &value);
 } // namespace LaunchOptions

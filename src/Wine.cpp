@@ -64,6 +64,34 @@ namespace
                 env.remove(name);
         return env;
     }
+
+    // How much of a program's output is kept for the log should it fail. An injector left open for hours prints a
+    // steady stream of Wine fixme lines, and only the end says why it stopped.
+    constexpr qsizetype outputTail = 64 * 1024;
+
+    struct Output
+    {
+        QByteArray standardOutput;
+        QByteArray standardError;
+        bool cut = false;
+    };
+
+    void keepTail(Output &output, QByteArray &buffer, const QByteArray &more)
+    {
+        buffer += more;
+        // Trimmed in steps rather than on every read, so the copying stays rare
+        if (buffer.size() > 2 * outputTail)
+        {
+            buffer.remove(0, buffer.size() - outputTail);
+            output.cut = true;
+        }
+    }
+
+    // A command's file name and nothing of the folders around it, which can name the person's home folder
+    QString fileNameOf(const QString &command)
+    {
+        return command.mid(qMax(command.lastIndexOf(u'/'), command.lastIndexOf(u'\\')) + 1);
+    }
 } // namespace
 
 Wine::Wine(QObject *parent)
@@ -99,11 +127,21 @@ void Wine::startWineProcess(const QString &program,
     if (QFileInfo cmdInfo{command}; cmdInfo.isAbsolute() && cmdInfo.dir().exists())
         process->setWorkingDirectory(cmdInfo.absolutePath());
     auto settled = std::make_shared<bool>(false);
+    // Read as it comes, so a pipe left full doesn't stall the program and its output doesn't pile up in memory
+    auto output = std::make_shared<Output>();
+    connect(process, &QProcess::readyReadStandardOutput, process, [process, output] {
+        keepTail(*output, output->standardOutput, process->readAllStandardOutput());
+    });
+    connect(process, &QProcess::readyReadStandardError, process, [process, output] {
+        keepTail(*output, output->standardError, process->readAllStandardError());
+    });
 
     connect(process, &QProcess::finished, this, [=, this] {
         if (*settled)
             return;
         *settled = true;
+        keepTail(*output, output->standardOutput, process->readAllStandardOutput());
+        keepTail(*output, output->standardError, process->readAllStandardError());
 
         const auto code = process->exitCode();
         // Wine keeps only the low 8 bits of a Windows exit code, so e.g. 0x83 here
@@ -133,10 +171,12 @@ void Wine::startWineProcess(const QString &program,
                                       "namespaces";
             if (process->exitStatus() == QProcess::CrashExit)
                 qCWarning(WineLog) << "Wine process crashed:" << process->errorString();
-            const auto out = process->readAllStandardOutput().trimmed();
+            if (output->cut)
+                qCWarning(WineLog) << "Only the last part of Wine's output was kept";
+            const auto out = output->standardOutput.right(outputTail).trimmed();
             if (!out.isEmpty())
                 qCWarning(WineLog) << "Wine stdout:" << out;
-            const auto err = process->readAllStandardError().trimmed();
+            const auto err = output->standardError.right(outputTail).trimmed();
             if (!err.isEmpty())
                 qCWarning(WineLog) << "Wine stderr:" << err;
             if (failureCallback)
@@ -235,7 +275,7 @@ void Wine::runInWine(const QString &prettyName,
 {
     if (!wineRoot)
     {
-        Aptabase::instance()->track("null-wine-game-bug"_L1, {{"command"_L1, command}});
+        Aptabase::instance()->track("null-wine-game-bug"_L1, {{"command"_L1, fileNameOf(command)}});
         emit processFailed(prettyName);
         if (failureCallback)
             failureCallback();
@@ -247,7 +287,7 @@ void Wine::runInWine(const QString &prettyName,
                            << wineRoot->wineBinary() << "or prefix" << wineRoot->winePrefix() << "does not exist";
         Aptabase::instance()->track(
             "empty-wine-binary-bug"_L1,
-            {{"command"_L1, command},
+            {{"command"_L1, fileNameOf(command)},
              {"game"_L1, wineRoot->id()},
              {"store"_L1, QMetaEnum::fromType<Game::Store>().valueToKey(static_cast<quint64>(wineRoot->store()))}});
         emit processFailed(prettyName);
@@ -316,15 +356,28 @@ void Wine::runInWine(const QString &prettyName,
         return;
     }
 
+    // The game's own wineserver, when the game is already running
+    const auto [running, runningWine] = WinePrefix::runningWine(wineRoot);
+    // Only a wine of the same build may join it. The game can run with another Proton than the one Kaon found at the
+    // last scan, e.g. after a switch in Steam, and that wine would stop at once with "version mismatch". Builds are told
+    // apart by the wineserver beside each wine; where either has none, the one the game was set up with stays.
+    auto wine = wineRoot->wineBinary();
+    const auto serverBeside = [](const QString &binary) {
+        return QFileInfo{QFileInfo{binary}.dir().filePath("wineserver"_L1)}.canonicalFilePath();
+    };
+    if (const auto theirs = runningWine.isEmpty() ? QString{} : serverBeside(runningWine), ours = serverBeside(wine);
+        !theirs.isEmpty() && !ours.isEmpty() && theirs != ours)
+    {
+        qCInfo(WineLog) << "The prefix runs" << runningWine << "rather than" << wine << "- using that one";
+        wine = runningWine;
+    }
+
     QString commandLog = command;
     if (!args.empty())
         commandLog += ' '_L1 + args.join(' ');
-    qCInfo(WineLog) << "Executing command" << commandLog << "via Wine" << wineRoot->wineBinary();
+    qCInfo(WineLog) << "Executing command" << commandLog << "via Wine" << wine;
 
     auto env = hostEnvironment();
-
-    // The game's own wineserver, when the game is already running
-    const auto running = WinePrefix::runningEnvironment(wineRoot);
     const auto sync = syncVariables(running);
     for (auto it = sync.cbegin(); it != sync.cend(); ++it)
         env.insert(it.key(), it.value());
@@ -345,15 +398,8 @@ void Wine::runInWine(const QString &prettyName,
     qCInfo(WineLog) << (running.isEmpty() ? "Nothing is running in the prefix; using Proton's defaults:" :
                                             "Matching the Wine processes in the prefix:")
                     << sync;
-    startWineProcess(wineRoot->wineBinary(),
-                     QStringList{command} + args,
-                     env,
-                     prettyName,
-                     command,
-                     wineRoot->wineBinary(),
-                     successCallback,
-                     failureCallback,
-                     verifySuccess);
+    startWineProcess(
+        wine, QStringList{command} + args, env, prettyName, command, wine, successCallback, failureCallback, verifySuccess);
 }
 
 QString Wine::whichWine() const

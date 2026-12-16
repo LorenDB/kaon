@@ -377,6 +377,8 @@ namespace
         QString canonical;
         bool server = false;
         QHash<QString, QString> environment;
+        // The program file of the process the environment came from
+        QString executable;
     };
 
     // Every prefix with a Wine process in it right now, each with the environment of one such process: the wineserver's
@@ -418,12 +420,14 @@ namespace
             if (!server && !looksLikeWine(pid))
                 continue;
 
+            const auto executable = QFile::symLinkTarget("/proc/"_L1 + pid + "/exe"_L1);
             if (known == found.end())
-                found.push_back({prefix, canonical, server, parseEnvironment(block)});
+                found.push_back({prefix, canonical, server, parseEnvironment(block), executable});
             else
             {
                 known->server = true;
                 known->environment = parseEnvironment(block);
+                known->executable = executable;
             }
         }
         return found;
@@ -444,6 +448,32 @@ namespace
     bool prefixInUseFresh(const Game *game)
     {
         return game && runningIn(game, true) != nullptr;
+    }
+
+    bool isProgram(const QString &path)
+    {
+        const QFileInfo info{path};
+        return info.isFile() && info.isExecutable();
+    }
+
+    // The wine of the same build as a running Wine process. Proton keeps wine beside wineserver and the preloaders, and
+    // puts that folder first in PATH, which still says where it is when the process runs under an emulator such as FEX.
+    // Empty when the build isn't on disk where Kaon can see it, e.g. one that was replaced after the process started.
+    QString wineBinaryOf(const Running &running)
+    {
+        const QFileInfo executable{running.executable};
+        if (executable.fileName().startsWith("wine"_L1))
+        {
+            if (!executable.exists())
+                return {};
+            if (const auto wine = executable.dir().filePath("wine"_L1); isProgram(wine))
+                return wine;
+        }
+        const auto first = running.environment.value("PATH"_L1).section(u':', 0, 0);
+        const QDir dir{first};
+        if (QDir::isAbsolutePath(first) && isProgram(dir.filePath("wine"_L1)) && isProgram(dir.filePath("wineserver"_L1)))
+            return dir.filePath("wine"_L1);
+        return {};
     }
 } // namespace
 
@@ -699,9 +729,16 @@ QStringList WinePrefix::prefixesInUse()
 
 QHash<QString, QString> WinePrefix::runningEnvironment(const Game *game)
 {
+    return runningWine(game).environment;
+}
+
+WinePrefix::RunningWine WinePrefix::runningWine(const Game *game)
+{
     // Always scan fresh before launching another Wine process into this prefix, so a just-started wineserver is seen.
     const auto running = game ? runningIn(game, true) : nullptr;
-    return running ? running->environment : QHash<QString, QString>{};
+    if (!running)
+        return {};
+    return {running->environment, wineBinaryOf(*running)};
 }
 
 QHash<QString, QString> WinePrefix::environmentOfProcess(qint64 pid)

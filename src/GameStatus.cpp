@@ -134,6 +134,19 @@ namespace
                '/' + game->settingsId();
     }
 
+    // Kaon starts games added by hand and itch games itself, with plain Wine and the launch options its mods need. The
+    // itch app has no way to start a game, and nothing else is there to.
+    bool startedByKaon(const Game *game)
+    {
+        return game->store() == Game::Store::Custom || game->store() == Game::Store::Itch;
+    }
+
+    // The step actions Set up runs one after another without asking
+    bool setsUpByItself(const QString &action)
+    {
+        return action == "download"_L1 || action == "install"_L1 || action == "setDllOverrides"_L1;
+    }
+
     // log.txt is the file UEVR's injected DLL writes in each UnrealVRMod/<exe stem> folder.
     bool isUevrLogFile(const QString &name)
     {
@@ -200,7 +213,9 @@ GameStatus::GameStatus(QObject *parent)
     connect(dm, &DownloadManager::downloadFailed, this, forget);
     connect(dm, &DownloadManager::downloadCanceled, this, forget);
 
-    connect(GamesFilterModel::instance(), &GamesFilterModel::gamesChanged, this, &GameStatus::invalidate);
+    // Searching, filtering and sorting change which games are on show, not what any of them needs. Games coming and
+    // going does, and a rescan brings a new object for every game.
+    connect(GamesFilterModel::instance(), &GamesFilterModel::libraryRevisionChanged, this, &GameStatus::invalidate);
     connect(Steam::instance(), &Steam::launchOptionsChanged, this, &GameStatus::invalidate);
     connect(Steam::instance(), &Steam::hasSteamVRChanged, this, &GameStatus::invalidate);
     // Flipping auto-attach shows or hides the delay stepper on the game's page
@@ -239,10 +254,31 @@ GameStatus::GameStatus(QObject *parent)
 
 void GameStatus::watch(Mod *mod)
 {
-    connect(mod, &Mod::installedInGameChanged, this, &GameStatus::invalidate);
+    connect(mod, &Mod::installedInGameChanged, this, [this](Game *game) { invalidateGame(game); });
     connect(mod, &Mod::currentReleaseChanged, this, &GameStatus::invalidate);
     connect(mod, &QAbstractItemModel::modelReset, this, &GameStatus::invalidate);
-    connect(mod, &Mod::busyChanged, this, &GameStatus::invalidate);
+    connect(mod, &Mod::busyChanged, this, [this, mod] {
+        // The signal doesn't say which game, so compare with what the mod was busy with before
+        const auto library = GamesFilterModel::instance()->library();
+        QSet<QString> busy;
+        for (const auto game : library)
+            if (mod->isBusyForGame(game))
+                busy.insert(gameKey(game));
+        auto &before = m_busyGames[mod];
+        const auto differ = (busy - before) + (before - busy);
+        before = busy;
+
+        bool any = false;
+        for (const auto game : library)
+            if (differ.contains(gameKey(game)))
+            {
+                invalidateGame(game);
+                any = true;
+            }
+        // A game that has left the library since. Nothing narrower to go on.
+        if (!any)
+            invalidate();
+    });
     connect(mod, &Mod::updatesChanged, this, &GameStatus::invalidate);
     connect(mod, &Mod::requestChooseLaunchOption, this, [this](GameExecutablePickerModel *model) {
         if (m_setUpGame && model)
@@ -285,7 +321,44 @@ void GameStatus::watch(Mod *mod)
 
 void GameStatus::invalidate()
 {
-    m_stepsCache.clear();
+    m_cache.clear();
+    // Read again too, in case a rescan brought games under keys of their own
+    m_preferredMods.clear();
+    scheduleChanged();
+}
+
+void GameStatus::invalidateGame(const Game *game)
+{
+    if (!game)
+    {
+        invalidate();
+        return;
+    }
+
+    // Games can share a prefix (Heroic's and hand-added ones often do) or a folder, and what is installed there is
+    // installed for each of them
+    const auto prefix = game->winePrefix();
+    const auto folder = game->installDir();
+    m_cache.remove(game);
+    for (const auto other : GamesFilterModel::instance()->library())
+        if ((!prefix.isEmpty() && other->winePrefix() == prefix) || (!folder.isEmpty() && other->installDir() == folder))
+            m_cache.remove(other);
+    scheduleChanged();
+}
+
+GameStatus::GameCache &GameStatus::cacheFor(Game *game) const
+{
+    auto &entry = m_cache[game];
+    if (entry.game != game)
+    {
+        entry = {};
+        entry.game = game;
+    }
+    return entry;
+}
+
+void GameStatus::scheduleChanged()
+{
     if (m_changePending)
         return;
 
@@ -308,30 +381,37 @@ QString GameStatus::group(Game *game, int) const
 {
     if (!game)
         return "none"_L1;
-    if (game->supportsVr())
-        return "native"_L1;
-    // A mod that fits once the launcher runs another build still has the switch as its first step
-    if (!preferredMod(game) && otherBuildMods(game).isEmpty())
-        return "none"_L1;
+    if (const auto &cached = cacheFor(game).group)
+        return *cached;
 
-    bool pending = false;
-    for (const auto &value : steps(game))
-    {
-        const auto state = value.toMap().value("state"_L1).toString();
-        if (state == "block"_L1)
+    const auto out = [&]() -> QString {
+        if (game->supportsVr())
+            return "native"_L1;
+        // A mod that fits once the launcher runs another build still has the switch as its first step
+        if (!preferredMod(game) && otherBuildMods(game).isEmpty())
             return "none"_L1;
-        if (state == "todo"_L1 || state == "busy"_L1 || state == "wait"_L1)
-            pending = true;
-    }
-    return pending ? "setup"_L1 : "ready"_L1;
+
+        bool pending = false;
+        for (const auto &value : steps(game))
+        {
+            const auto state = value.toMap().value("state"_L1).toString();
+            if (state == "block"_L1)
+                return "none"_L1;
+            if (state == "todo"_L1 || state == "busy"_L1 || state == "wait"_L1)
+                pending = true;
+        }
+        return pending ? "setup"_L1 : "ready"_L1;
+    }();
+    cacheFor(game).group = out;
+    return out;
 }
 
 QVariantList GameStatus::steps(Game *game, int) const
 {
     if (!game)
         return {};
-    if (const auto it = m_stepsCache.constFind(game); it != m_stepsCache.cend())
-        return *it;
+    if (const auto &cached = cacheFor(game).steps)
+        return *cached;
 
     QVariantList out;
 
@@ -536,7 +616,7 @@ QVariantList GameStatus::steps(Game *game, int) const
         for (const auto &hint : mod->softHints(game))
             out << hint;
 
-    m_stepsCache.insert(game, out);
+    cacheFor(game).steps = out;
     return out;
 }
 
@@ -557,8 +637,8 @@ QList<Mod *> GameStatus::modsWithLaunchOptions(Game *game) const
 
 QVariantMap GameStatus::launchOptionsStep(Game *game) const
 {
-    // A game added by hand is started by Kaon, which passes these along itself
-    if (game->store() == Game::Store::Custom)
+    // Kaon passes these along itself to the games it starts
+    if (startedByKaon(game))
         return {};
 
     const auto mods = modsWithLaunchOptions(game);
@@ -573,8 +653,10 @@ QVariantMap GameStatus::launchOptionsStep(Game *game) const
         names << mod->displayName();
     }
     const auto required = LaunchOptions::merge(parts);
+    if (game->store() != Game::Store::Steam)
+        return launcherOptionsStep(game, required, names);
 
-    // Steam keeps what the player typed in a file Kaon can read. Other launchers don't.
+    // Steam keeps what the player typed in a file Kaon can read
     const auto current = Steam::instance()->launchOptions(game);
     if (current && LaunchOptions::covers(*current, required, conflicts))
         return makeStep("launchOptions"_L1, "Launch options"_L1, "Set in the game's Steam properties"_L1, "ok"_L1);
@@ -612,17 +694,95 @@ QVariantMap GameStatus::launchOptionsStep(Game *game) const
     return step;
 }
 
+QVariantMap GameStatus::launcherOptionsStep(Game *game, const QString &required, const QStringList &names) const
+{
+    const auto wanted = LaunchOptions::parse(required);
+    const auto launcher = launcherName(game);
+    const bool heroic = game->store() == Game::Store::Heroic;
+
+    // Heroic keeps a game's variables in a table of their own and the Epic launcher takes arguments only, so a line in
+    // Steam's form pastes into neither. The DLL override most of these mods need goes into the prefix's registry
+    // instead, which is what winecfg's Libraries tab does, and works whatever starts the game.
+    QStringList missing;
+    QStringList otherOverrides;
+    for (const auto &[dll, mode] : LaunchOptions::overriddenDlls(wanted.env.value("WINEDLLOVERRIDES"_L1)))
+    {
+        if (!mode.startsWith(u'n', Qt::CaseInsensitive))
+            otherOverrides << dll + u'=' + mode;
+        else if (!WinePrefix::hasNativeDllOverride(game, dll))
+            missing << dll;
+    }
+    QStringList variables;
+    for (const auto &name : wanted.envNames)
+        if (name != "WINEDLLOVERRIDES"_L1)
+            variables << name + u'=' + wanted.env.value(name);
+    if (!otherOverrides.isEmpty())
+        variables << "WINEDLLOVERRIDES="_L1 + otherOverrides.join(u';');
+    const auto arguments = wanted.arguments.join(u' ');
+    const auto mods = QLocale{}.createSeparatedList(names);
+
+    if (!missing.isEmpty())
+    {
+        QStringList files;
+        for (const auto &dll : std::as_const(missing))
+            files << dll + ".dll"_L1;
+        const auto why = "%1 needs Wine to load the game's own %2. %3 can't be told that, so Kaon sets it in this game's "
+                         "prefix."_L1.arg(mods, QLocale{}.createSeparatedList(files), launcher);
+        // While the game runs this can't be done, and it mustn't keep a VR mod from being opened for it then
+        const auto hold = WinePrefix::editHoldReason(game);
+        auto step = hold.isEmpty() ?
+                        makeStep("launchOptions"_L1, "DLL override"_L1, why, "todo"_L1, "setDllOverrides"_L1, "Set"_L1) :
+                        makeStep("launchOptions"_L1, "DLL override"_L1, why + u' ' + hold, "warn"_L1);
+        step["dlls"_L1] = missing;
+        return step;
+    }
+
+    if (arguments.isEmpty() && variables.isEmpty())
+    {
+        if (wanted.env.contains("WINEDLLOVERRIDES"_L1))
+            return makeStep("launchOptions"_L1, "DLL override"_L1, "Set in this game's prefix"_L1, "ok"_L1);
+        return {};
+    }
+
+    // A warning, not a step in the way: Kaon can't see these launchers' settings
+    const auto orElse = "%1 won't load without them."_L1.arg(mods);
+    QString detail;
+    if (heroic && !arguments.isEmpty() && !variables.isEmpty())
+        detail = "In the game's settings in %1, add %2 as environment variables and these to the game arguments. %3"_L1.arg(
+            launcher, QLocale{}.createSeparatedList(variables), orElse);
+    else if (heroic && !variables.isEmpty())
+        detail = "In the game's settings in %1, add these as environment variables, each name with its value. %2"_L1.arg(
+            launcher, orElse);
+    else if (!arguments.isEmpty())
+        detail = "Add these to the game's arguments in its settings in %1. %2"_L1.arg(launcher, orElse);
+    if (!heroic && !variables.isEmpty())
+    {
+        if (!detail.isEmpty())
+            detail += u' ';
+        detail += "%1 can't set %2 for a game, which %3 also needs."_L1.arg(
+            launcher, QLocale{}.createSeparatedList(variables), mods);
+    }
+
+    auto step = makeStep("launchOptions"_L1, "Launch options"_L1, detail, "warn"_L1);
+    if (!arguments.isEmpty())
+        step["copyText"_L1] = arguments;
+    else if (heroic)
+        step["copyText"_L1] = variables.join(u' ');
+    return step;
+}
+
 QVariantMap GameStatus::vrEnvironmentStep(Game *game) const
 {
-    // Kaon starts hand-added games itself with plain `wine exe`, never with Steam's
+    // Kaon starts hand-added and itch games itself with plain `wine exe`, never with Steam's
     // `proton run` wrapper, so Proton's VR bridge is missing even when a runtime is
-    // installed. Steam/Heroic/Epic/itch games are started by their own launcher, which owns
+    // installed. Steam/Heroic/Epic games are started by their own launcher, which owns
     // that setup, so there is nothing Kaon-specific to warn about there.
-    if (!game || game->store() != Game::Store::Custom)
+    if (!game || !startedByKaon(game))
         return {};
     if (game->supportsVr() || game->noWindowsSupport())
         return {};
-    if (!preferredMod(game))
+    // Only when the mod runs in the game's Windows build. One that runs natively has no Wine in the way.
+    if (const auto build = modBuild(game); !build || build->platform != Game::Platform::Windows || !preferredMod(game))
         return {};
 
     const auto env = VrEnvironment::detect();
@@ -641,12 +801,13 @@ QVariantMap GameStatus::vrEnvironmentStep(Game *game) const
 
     const bool protonWine = VrEnvironment::isProtonWineBinary(game->wineBinary());
     const bool protonPrefix = VrEnvironment::looksLikeProtonPrefix(game->winePrefix());
+    const auto games = game->store() == Game::Store::Itch ? "itch games"_L1 : "hand-added games"_L1;
     const auto detail =
-        "Kaon starts hand-added games with plain Wine (%1 in a %2 prefix), not Proton from Steam, so the Proton VR "
+        "Kaon starts %3 with plain Wine (%1 in a %2 prefix), not Proton from Steam, so the Proton VR "
         "bridge is missing and the game may not see SteamVR or OpenXR, then crash when the mod injects. Start "
         "SteamVR first; if it still fails, add the executable to Steam as a non-Steam game with Proton forced and "
-        "launch it from Steam, then inject from Kaon."_L1.arg(protonWine ? "Proton's Wine"_L1 : "system Wine"_L1,
-                                                              protonPrefix ? "Proton"_L1 : "Wine"_L1);
+        "launch it from Steam, then inject from Kaon."_L1.arg(
+            protonWine ? "Proton's Wine"_L1 : "system Wine"_L1, protonPrefix ? "Proton"_L1 : "Wine"_L1, games);
     auto step = makeStep("vrEnv"_L1, "May not see VR"_L1, detail, "warn"_L1);
     if (Steam::instance()->hasSteamVR())
     {
@@ -694,7 +855,15 @@ QString GameStatus::summary(Game *game, int) const
 {
     if (!game)
         return {};
+    if (const auto &cached = cacheFor(game).summary)
+        return *cached;
+    const auto out = summaryOf(game);
+    cacheFor(game).summary = out;
+    return out;
+}
 
+QString GameStatus::summaryOf(Game *game) const
+{
     const auto g = group(game);
     if (g == "native"_L1)
         return game->vrOnly() ? "VR only"_L1 : "Built-in VR mode"_L1;
@@ -710,9 +879,9 @@ QString GameStatus::summary(Game *game, int) const
     if (g == "ready"_L1)
     {
         // A tool that needs them and doesn't have them is not what keeps the game from VR
-        if (!mod->launchOptionsForGame(game).isEmpty() &&
-            findStep(game, "launchOptions"_L1).value("state"_L1).toString() == "warn"_L1)
-            return "Set launch options"_L1;
+        if (const auto options = findStep(game, "launchOptions"_L1);
+            !mod->launchOptionsForGame(game).isEmpty() && options.value("state"_L1).toString() == "warn"_L1)
+            return options.contains("dlls"_L1) ? "Needs a DLL override"_L1 : "Set launch options"_L1;
         for (const auto &value : steps(game))
         {
             const auto step = value.toMap();
@@ -743,6 +912,8 @@ QString GameStatus::summary(Game *game, int) const
         if (key == "proton"_L1)
             return game->store() == Game::Store::Custom ? "Wine prefix not found"_L1 :
                                                           "Launch once in %1"_L1.arg(launcherName(game));
+        if (key == "launchOptions"_L1)
+            return "Needs a DLL override"_L1;
         const auto stepMod = modForKey(key);
         const auto name = stepMod ? stepMod->displayName() : step.value("title"_L1).toString();
         if (state == "busy"_L1)
@@ -789,12 +960,18 @@ Game::Platforms GameStatus::missingBuilds(const Game *game) const
 QList<Mod *> GameStatus::otherBuildMods(Game *game) const
 {
     QList<Mod *> list;
-    if (!game || !vrMods(game).isEmpty())
+    if (!game)
         return list;
-    for (const auto mod : ModsFilterModel::allMods())
-        if (mod->providesVr() && mod->fitsAnotherBuild(game))
-            list << mod;
-    std::sort(list.begin(), list.end(), [](Mod *a, Mod *b) { return a->displayName() < b->displayName(); });
+    if (const auto &cached = cacheFor(game).otherBuildMods)
+        return *cached;
+    if (vrMods(game).isEmpty())
+    {
+        for (const auto mod : ModsFilterModel::allMods())
+            if (mod->providesVr() && mod->fitsAnotherBuild(game))
+                list << mod;
+        std::sort(list.begin(), list.end(), [](Mod *a, Mod *b) { return a->displayName() < b->displayName(); });
+    }
+    cacheFor(game).otherBuildMods = list;
     return list;
 }
 
@@ -892,42 +1069,77 @@ QVariantMap GameStatus::platformStep(Game *game, const ModBuild &build) const
                     "Rescan"_L1);
 }
 
+QList<Mod *> GameStatus::compatibleMods(Game *game) const
+{
+    if (const auto &cached = cacheFor(game).compatibleMods)
+        return *cached;
+    QList<Mod *> list;
+    for (const auto mod : ModsFilterModel::allMods())
+        if (mod->isCompatibleWith(game))
+            list << mod;
+    cacheFor(game).compatibleMods = list;
+    return list;
+}
+
 QList<Mod *> GameStatus::vrMods(Game *game, int) const
 {
     QList<Mod *> list;
     if (!game)
         return list;
-    for (const auto mod : ModsFilterModel::allMods())
-        if (mod->providesVr() && mod->isCompatibleWith(game))
+    if (const auto &cached = cacheFor(game).vrMods)
+        return *cached;
+    for (const auto mod : compatibleMods(game))
+        if (mod->providesVr())
             list << mod;
     std::sort(list.begin(), list.end(), [](Mod *a, Mod *b) {
         if (a->userManaged() != b->userManaged())
             return !a->userManaged();
         return a->displayName() < b->displayName();
     });
+    cacheFor(game).vrMods = list;
     return list;
+}
+
+QString GameStatus::preferredModSetting(const Game *game) const
+{
+    const auto key = gameKey(game);
+    if (const auto it = m_preferredMods.constFind(key); it != m_preferredMods.cend())
+        return *it;
+    QSettings settings;
+    settings.beginGroup("preferredMod"_L1);
+    const auto value = settings.value(key).toString();
+    m_preferredMods.insert(key, value);
+    return value;
 }
 
 Mod *GameStatus::preferredMod(Game *game, int) const
 {
-    const auto mods = vrMods(game);
-    if (mods.isEmpty())
+    if (!game)
         return nullptr;
+    if (const auto &cached = cacheFor(game).preferredMod)
+        return *cached;
 
-    QSettings settings;
-    settings.beginGroup("preferredMod"_L1);
-    const auto wanted = settings.value(gameKey(game)).toString();
-    for (const auto mod : mods)
-        if (mod->settingsGroup() == wanted)
-            return mod;
-    // A mod written for this game beats an engine-wide one, so Avowed starts on its own UEVR build.
-    for (const auto mod : mods)
-        if (mod->gameSpecific())
-            return mod;
-    for (const auto mod : mods)
-        if (!mod->userManaged())
-            return mod;
-    return mods.first();
+    const auto pick = [&]() -> Mod * {
+        const auto mods = vrMods(game);
+        if (mods.isEmpty())
+            return nullptr;
+
+        const auto wanted = preferredModSetting(game);
+        for (const auto mod : mods)
+            if (mod->settingsGroup() == wanted)
+                return mod;
+        // A mod written for this game beats an engine-wide one, so Avowed starts on its own UEVR build.
+        for (const auto mod : mods)
+            if (mod->gameSpecific())
+                return mod;
+        for (const auto mod : mods)
+            if (!mod->userManaged())
+                return mod;
+        return mods.first();
+    };
+    const auto mod = pick();
+    cacheFor(game).preferredMod = mod;
+    return mod;
 }
 
 void GameStatus::setPreferredMod(Game *game, Mod *mod)
@@ -937,7 +1149,8 @@ void GameStatus::setPreferredMod(Game *game, Mod *mod)
     QSettings settings;
     settings.beginGroup("preferredMod"_L1);
     settings.setValue(gameKey(game), mod->settingsGroup());
-    invalidate();
+    m_preferredMods.insert(gameKey(game), mod->settingsGroup());
+    invalidateGame(game);
 }
 
 QList<Mod *> GameStatus::extraMods(Game *game) const
@@ -945,11 +1158,14 @@ QList<Mod *> GameStatus::extraMods(Game *game) const
     QList<Mod *> list;
     if (!game)
         return list;
+    if (const auto &cached = cacheFor(game).extraMods)
+        return *cached;
     const auto preferred = preferredMod(game);
     const auto needed = preferred ? preferred->dependencies() : QList<Mod *>{};
-    for (const auto mod : ModsFilterModel::allMods())
-        if (!mod->providesVr() && !needed.contains(mod) && mod->isCompatibleWith(game))
+    for (const auto mod : compatibleMods(game))
+        if (!mod->providesVr() && !needed.contains(mod))
             list << mod;
+    cacheFor(game).extraMods = list;
     return list;
 }
 
@@ -1259,6 +1475,15 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
                               "Kaon couldn't rename a folder in %1's Engine/Binaries/ThirdParty. Its log has the details: "
                               "%2"_L1.arg(game->name(), kaonLogPathForDisplay()));
     }
+    else if (action == "setDllOverrides"_L1)
+    {
+        for (const auto &dll : step.value("dlls"_L1).toStringList())
+            if (QString error; !WinePrefix::setNativeDllOverride(game, dll, &error))
+            {
+                emit actionFailed("Couldn't set the DLL override"_L1, error);
+                break;
+            }
+    }
     else if (action == "installCustomUevr"_L1)
         emit installCustomUevrRequested();
     else if (action == "editGame"_L1)
@@ -1315,8 +1540,7 @@ bool GameStatus::canSetUp(Game *game, int) const
         const auto state = step.value("state"_L1).toString();
         if (state == "ok"_L1 || state == "warn"_L1)
             continue;
-        const auto action = step.value("action"_L1).toString();
-        return state == "todo"_L1 && (action == "download"_L1 || action == "install"_L1);
+        return state == "todo"_L1 && setsUpByItself(step.value("action"_L1).toString());
     }
     return false;
 }
@@ -1344,9 +1568,8 @@ void GameStatus::advanceSetUp()
         if (state == "busy"_L1)
             return; // check again once it finishes
 
-        const auto action = step.value("action"_L1).toString();
         // A step that's still open after we ran it failed or needs the user; stop there instead of looping
-        if (state == "todo"_L1 && (action == "download"_L1 || action == "install"_L1) && key != m_setUpLastKey)
+        if (state == "todo"_L1 && setsUpByItself(step.value("action"_L1).toString()) && key != m_setUpLastKey)
         {
             m_setUpLastKey = key;
             runStep(m_setUpGame, key);
@@ -1424,9 +1647,19 @@ QList<Game *> GameStatus::outdatedGames(Mod *mod, int) const
     QList<Game *> games;
     if (!mod || mod->type() != Mod::Type::Installable)
         return games;
+    // The mods page asks this for every mod, and each answer reads the settings once per game. A game the mod doesn't
+    // fit has nothing to update: installing there would find no executable to go in for.
     for (const auto game : GamesFilterModel::instance()->library())
-        if (mod->updateForGame(game))
+    {
+        if (!compatibleMods(game).contains(mod))
+            continue;
+        const auto known = cacheFor(game).outdated.value(mod);
+        const auto older = known ? *known : mod->updateForGame(game) != nullptr;
+        if (!known)
+            cacheFor(game).outdated.insert(mod, older);
+        if (older)
             games << game;
+    }
     return games;
 }
 

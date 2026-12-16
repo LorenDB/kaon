@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QPointer>
 #include <QQmlEngine>
+#include <QSet>
 
 #include <optional>
 
@@ -136,7 +137,12 @@ private:
         QList<Mod *> mods;
     };
 
+    // Everything may have changed: forgets what was worked out for every game
     void invalidate();
+    // Only this game changed, e.g. a mod went into it. Games that share its prefix or folder are forgotten with it.
+    void invalidateGame(const Game *game);
+    // Tells QML once per burst of changes, from the event loop
+    void scheduleChanged();
     void advanceSetUp();
     void queueInstallAfterDownload(Mod *mod, Game *game);
     // VR mods that would fit this game if its launcher ran another of the game's builds. Only for when none fits now.
@@ -145,6 +151,7 @@ private:
     std::optional<ModBuild> modBuild(Game *game) const;
     // Empty when there is nothing to say: no switch is needed, and the game has no other build it could have run
     QVariantMap platformStep(Game *game, const ModBuild &build) const;
+    QString summaryOf(Game *game) const;
     // The builds Kaon's VR mods work with, when the game ships none of them. Empty when it ships one.
     Game::Platforms missingBuilds(const Game *game) const;
     Mod *modForKey(const QString &key) const;
@@ -153,6 +160,8 @@ private:
     QList<Mod *> modsWithLaunchOptions(Game *game) const;
     // Empty when the game needs no launch options. Carries "copyText" when there is something to paste.
     QVariantMap launchOptionsStep(Game *game) const;
+    // The same for a game Heroic or the Epic launcher starts, neither of which takes a line in Steam's form
+    QVariantMap launcherOptionsStep(Game *game, const QString &required, const QStringList &names) const;
     // Empty unless a hand-added game may not reach any VR runtime. Always a warning: Kaon can only
     // tell there is a chance, not that VR is unreachable.
     QVariantMap vrEnvironmentStep(Game *game) const;
@@ -162,7 +171,34 @@ private:
     int m_revision{0};
     bool m_changePending{false};
 
-    mutable QHash<const Game *, QVariantList> m_stepsCache;
+    // What has been worked out for one game. The library asks for every game's group, steps and summary whenever
+    // anything changes, and each of those needs the game's mods, which takes a look at every mod and the disk.
+    struct GameCache
+    {
+        // The object this is for. A rescan replaces every game, and a new one can take an old one's address.
+        QPointer<Game> game;
+        std::optional<QList<Mod *>> compatibleMods;
+        std::optional<QList<Mod *>> vrMods;
+        std::optional<Mod *> preferredMod;
+        std::optional<QList<Mod *>> otherBuildMods;
+        std::optional<QList<Mod *>> extraMods;
+        std::optional<QVariantList> steps;
+        std::optional<QString> group;
+        std::optional<QString> summary;
+        // By installable mod: whether this game has an older version of it than its newest release
+        QHash<const Mod *, std::optional<bool>> outdated;
+    };
+    // The entry for a game, empty when nothing is known about it. Don't hold on to it across another call that can
+    // look up a game: adding an entry can move the others.
+    GameCache &cacheFor(Game *game) const;
+    QList<Mod *> compatibleMods(Game *game) const;
+    // The game's saved choice of mod, read from the settings once
+    QString preferredModSetting(const Game *game) const;
+
+    mutable QHash<const Game *, GameCache> m_cache;
+    mutable QHash<QString, QString> m_preferredMods;
+    // By mod: the games it was busy with at its last busyChanged, so only those whose state changed are forgotten
+    QHash<const Mod *, QSet<QString>> m_busyGames;
 
     // "<mod>/<release id>" -> release name, for downloads Kaon started and hasn't seen finish
     QHash<QString, QString> m_pendingDownloads;
