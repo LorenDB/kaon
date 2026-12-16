@@ -684,6 +684,9 @@ std::optional<QList<AppInfoVDF::SectionData>> AppInfoVDF::parseApp(AppId_t appId
         return parseBinaryVdf(bytes + it->offset, it->size, true, shard->data.constData(), shard->strings);
     }
 
+    // Read again after release()
+    if (!m_singleFileValid)
+        refresh();
     if (!m_singleFileValid)
         return std::nullopt;
 
@@ -693,6 +696,18 @@ std::optional<QList<AppInfoVDF::SectionData>> AppInfoVDF::parseApp(AppId_t appId
 
     const auto *bytes = reinterpret_cast<const uint8_t *>(m_data.constData());
     return parseBinaryVdf(bytes + it->offset, it->size, m_fileVersion >= Version41, m_data.constData(), m_strings);
+}
+
+void AppInfoVDF::release()
+{
+    QMutexLocker lock{&appInfoMutex()};
+    m_data = {};
+    m_strings = {};
+    m_legacyApps = {};
+    m_singleFileValid = false;
+    m_loadedSize = -1;
+    m_loadedMtime = {};
+    m_shards = {};
 }
 
 void AppInfoVDF::dumpAppInfo()
@@ -729,6 +744,7 @@ void AppInfoVDF::dumpAppInfo()
         return;
     }
 
+    refresh();
     if (!m_singleFileValid)
         return;
 

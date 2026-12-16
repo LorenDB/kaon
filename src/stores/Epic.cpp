@@ -1,10 +1,13 @@
 #include "Epic.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -14,6 +17,9 @@
 #include <QSet>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QThread>
+#include <QThreadPool>
+#include <QtConcurrent>
 
 #include "DownloadManager.h"
 
@@ -325,6 +331,8 @@ Epic *Epic::create(QQmlEngine *qml, QJSEngine *js)
 void Epic::prepareScan()
 {
     discover(false);
+    m_steamIds = Game::steamIdsForMigration();
+    m_settingsIdsWaiting = false;
 }
 
 bool Epic::readLibrary(QList<Game *> &games)
@@ -372,6 +380,8 @@ bool Epic::readLibrary(QList<Game *> &games)
     }
 
     auto count = 0;
+    // Kept until their mod records have moved
+    QList<Game *> unusable;
     for (const auto &id : std::as_const(order))
     {
         const auto install = installs.value(id);
@@ -389,8 +399,10 @@ bool Epic::readLibrary(QList<Game *> &games)
             ++count;
         }
         else
-            delete game;
+            unusable.push_back(game);
     }
+    m_settingsIdsWaiting = !Game::migrateSettingsIds(Game::Store::Epic, games + unusable, m_steamIds);
+    qDeleteAll(unusable);
 
     Install scanned;
     scanned.path = dataDir;
@@ -405,14 +417,55 @@ void Epic::finishScan()
 {
     m_installs = m_scannedInstalls;
     emit librariesChanged();
+
+    if (m_settingsIdsWaiting)
+        Game::whenSteamIdsKnown(this, [this] { scanStore(); });
 }
+
+namespace
+{
+    // Store art is far bigger than where it is shown: a tall cover can be 6 MB once decoded, for a card 300 wide.
+    // Decodes no larger than the size QML asked for, which may give only a width or only a height. Never scales up.
+    QImage decodeArtwork(QByteArray data, const QSize &requested)
+    {
+        QBuffer buffer{&data};
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader{&buffer};
+        if (const auto full = reader.size(); !full.isEmpty() && (requested.width() > 0 || requested.height() > 0))
+        {
+            QSize target;
+            // Big enough to fill both sides, so a cropped image stays sharp
+            if (requested.width() > 0 && requested.height() > 0)
+                target = full.scaled(requested, Qt::KeepAspectRatioByExpanding);
+            else if (requested.width() > 0)
+                target = {requested.width(), qMax(1, int(qint64(full.height()) * requested.width() / full.width()))};
+            else
+                target = {qMax(1, int(qint64(full.width()) * requested.height() / full.height())), requested.height()};
+            if (target.width() < full.width())
+                reader.setScaledSize(target);
+        }
+        return reader.read();
+    }
+
+    // Threads of its own. Library scans can hold the global pool's for a long time.
+    QThreadPool *artworkPool()
+    {
+        static const auto pool = [] {
+            auto p = new QThreadPool;
+            p->setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 4));
+            return p;
+        }();
+        return pool;
+    }
+} // namespace
 
 class EpicImageFetcher : public QQuickImageResponse
 {
     Q_OBJECT
 
 public:
-    EpicImageFetcher(const QString &url, const QSize &)
+    EpicImageFetcher(const QString &url, const QSize &requestedSize)
+        : m_requestedSize{requestedSize}
     {
         if (url.isEmpty())
         {
@@ -430,15 +483,11 @@ public:
         const QFileInfo cachedInfo{cachePath};
         if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            QFile file{cachePath};
-            if (file.open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file.readAll());
-            else
-                m_error = "Could not open cached file"_L1;
-            emit finished();
+            decodeLater(cachePath, {}, "Could not read cached image"_L1);
             return;
         }
 
+        // The callbacks run on the UI thread. Decoding starts back on the thread this response lives on.
         QPointer<EpicImageFetcher> self{this};
         DownloadManager::instance()->download(
             QNetworkRequest{url},
@@ -454,20 +503,17 @@ public:
                 else
                     qCDebug(EpicLog) << "Could not cache image:" << cachePath;
                 if (self)
-                    self->m_image = QImage::fromData(data);
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, data] { self->decodeLater({}, data, "Could not decode image"_L1); },
+                        Qt::QueuedConnection);
             },
             [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
-                if (!self)
-                    return;
-                QFile file{cachePath};
-                if (file.exists() && file.open(QIODevice::ReadOnly))
-                    self->m_image = QImage::fromData(file.readAll());
-                else
-                    self->m_error = "Could not download or find in cache"_L1;
-            },
-            [self] {
                 if (self)
-                    emit self->finished();
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, cachePath] { self->decodeLater(cachePath, {}, "Could not download or find in cache"_L1); },
+                        Qt::QueuedConnection);
             });
     }
 
@@ -475,6 +521,25 @@ public:
     QString errorString() const override { return m_error; }
 
 private:
+    // Reads path, or takes data, and decodes it on artworkPool(). finished() follows on this object's thread.
+    void decodeLater(const QString &path, const QByteArray &data, const QString &failure)
+    {
+        auto watcher = new QFutureWatcher<QImage>{this};
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, failure] {
+            m_image = watcher->result();
+            if (m_image.isNull())
+                m_error = failure;
+            emit finished();
+        });
+        watcher->setFuture(QtConcurrent::run(artworkPool(), [path, data, size = m_requestedSize] {
+            if (path.isEmpty())
+                return decodeArtwork(data, size);
+            QFile file{path};
+            return file.open(QIODevice::ReadOnly) ? decodeArtwork(file.readAll(), size) : QImage{};
+        }));
+    }
+
+    QSize m_requestedSize;
     QImage m_image;
     QString m_error;
 };

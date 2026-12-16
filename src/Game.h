@@ -2,9 +2,11 @@
 
 #include <QObject>
 #include <QQmlEngine>
+#include <QSet>
 #include <QStringList>
 #include <QVersionNumber>
 
+#include <functional>
 #include <optional>
 
 class Game : public QObject
@@ -14,7 +16,7 @@ class Game : public QObject
     QML_UNCREATABLE("Model only object")
 
     Q_PROPERTY(QString id READ id CONSTANT)
-    // Native and Flatpak copies of one app share id. This keeps them apart: flatpak app id, then the game id.
+    // Ids from different stores, and native and Flatpak copies of one app, can be equal. This keeps them apart.
     Q_PROPERTY(QString settingsId READ settingsId CONSTANT)
     Q_PROPERTY(QString name READ name CONSTANT)
     Q_PROPERTY(QString installDir READ installDir CONSTANT)
@@ -118,8 +120,10 @@ public:
     QString wineBinary() const { return m_wineBinary; }
     // Empty for a native install. Flatpak Steam and Heroic set this to the app id.
     QString flatpakAppId() const { return m_flatpakAppId; }
-    // Settings key. Native games stay keyed by id so existing installs are unchanged.
-    QString settingsId() const { return m_flatpakAppId.isEmpty() ? m_id : m_flatpakAppId + QLatin1Char('/') + m_id; }
+    // Settings key. A Steam game keeps its bare app id, and a Flatpak copy flatpakAppId/id, as they always have. Other
+    // stores' games are named with the store, e.g. itch/123: itch and GOG ids are numbers too, and one game's mod
+    // records list the files uninstalling deletes. Not to be parsed; compare it whole.
+    QString settingsId() const;
     // Prefix and wine binary as the running game sees them. Host paths stay in winePrefix()
     // and wineBinary() so prefix checks and the .NET installer can run outside the sandbox.
     QString sandboxWinePrefix() const { return m_sandboxWinePrefix.isEmpty() ? m_winePrefix : m_sandboxWinePrefix; }
@@ -212,6 +216,22 @@ public:
 
     Q_INVOKABLE virtual void launch() const = 0;
 
+    // Before settingsId() named the store, a game from another store kept its mod records under its bare id, where a
+    // Steam game with that id read them too. Moves them to settingsId() when they can only be this game's: the id isn't
+    // a number, every file they list is inside its folders or prefix, or no Steam game has that id. Runs until a complete
+    // scan that found games had nothing left to wait for, then never again for that store. games are every game the scan
+    // made, usable or not; complete is false when the scan may have missed some of the store's games (a library folder
+    // that isn't there right now). steamIds comes from steamIdsForMigration(). Returns false when records wait for Steam's
+    // library to be read.
+    static bool migrateSettingsIds(Store store,
+                                   const QList<Game *> &games,
+                                   const std::optional<QSet<QString>> &steamIds,
+                                   bool complete = true);
+    // The ids of Steam's games, or nothing while Steam's library hasn't been read yet. UI thread only.
+    static std::optional<QSet<QString>> steamIdsForMigration();
+    // Calls then on the UI thread once steamIdsForMigration() has an answer, right away if it has one now
+    static void whenSteamIdsKnown(QObject *context, const std::function<void()> &then);
+
 signals:
     void winePrefixExistsChanged(bool state);
     void wineBinaryChanged(QString path);
@@ -263,6 +283,9 @@ protected:
     bool m_valid = false;
 
 private:
+    // Where settingsId() pointed before it named the store
+    QString legacySettingsId() const { return m_flatpakAppId.isEmpty() ? m_id : m_flatpakAppId + QLatin1Char('/') + m_id; }
+
     Engine m_engine = Engine::UnknownEngine;
     QVersionNumber m_engineVersion;
 

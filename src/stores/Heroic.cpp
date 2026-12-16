@@ -1,10 +1,13 @@
 #include "Heroic.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -16,8 +19,11 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QSysInfo>
+#include <QThread>
+#include <QThreadPool>
 #include <QUrl>
 #include <QVariant>
+#include <QtConcurrent>
 
 #include "DownloadManager.h"
 #include "Flatpak.h"
@@ -388,17 +394,23 @@ public:
         auto sandboxPrefix = installationInfo["winePrefix"_L1].toString();
         if (sandboxPrefix.isEmpty())
         {
-            const auto defaultBase = defaultSettings["defaultWinePrefix"_L1].toString();
-            if (!defaultBase.isEmpty())
-            {
-                const auto perGameDefault = QDir::cleanPath(defaultBase + "/default/"_L1 + m_name);
-                if (QFileInfo::exists(toHost(perGameDefault)))
-                    sandboxPrefix = perGameDefault;
-                else if (QFileInfo::exists(toHost(defaultBase + "/default"_L1)))
-                    sandboxPrefix = perGameDefault;
-                else
-                    sandboxPrefix = QDir::cleanPath(defaultBase);
-            }
+            // Heroic makes a game's own prefix in the folder for prefixes, named after its title without the characters
+            // its removeSpecialcharacters() drops: "HOT WHEELS UNLEASHED™" gets .../HOT WHEELS UNLEASHED. Older configs
+            // only have defaultWinePrefix, which Heroic reads as that folder. A game with no prefix of its own runs in
+            // the shared one, defaultSettings' winePrefix.
+            auto prefixesDir = defaultSettings["defaultWinePrefixDir"_L1].toString();
+            if (prefixesDir.isEmpty())
+                prefixesDir = defaultSettings["defaultWinePrefix"_L1].toString();
+            static const auto dropped = u":|/*?<>\\&{}%$@`!™+'\"®"_s;
+            auto folderName = m_name.isEmpty() ? m_id : m_name;
+            folderName.removeIf([](QChar c) { return dropped.contains(c); });
+            const auto perGame = QDir::cleanPath(prefixesDir + '/'_L1 + folderName);
+            if (!prefixesDir.isEmpty() && !folderName.isEmpty() && QFileInfo::exists(toHost(perGame)))
+                sandboxPrefix = perGame;
+            else if (const auto shared = defaultSettings["winePrefix"_L1].toString(); !shared.isEmpty())
+                sandboxPrefix = QDir::cleanPath(shared);
+            else if (!prefixesDir.isEmpty())
+                sandboxPrefix = QDir::cleanPath(prefixesDir);
         }
         else
         {
@@ -606,6 +618,8 @@ Heroic *Heroic::create(QQmlEngine *qml, QJSEngine *js)
 void Heroic::prepareScan()
 {
     discover(false);
+    m_steamIds = Game::steamIdsForMigration();
+    m_settingsIdsWaiting = false;
 }
 
 bool Heroic::readLibrary(QList<Game *> &games)
@@ -617,6 +631,8 @@ bool Heroic::readLibrary(QList<Game *> &games)
         QMutexLocker lock{&m_installsMutex};
         installs = m_installs;
     }
+    // Kept until their mod records have moved, so a game on a drive that isn't mounted keeps them too
+    QList<Game *> unusable;
     for (auto &install : installs)
     {
         install.count = 0;
@@ -631,7 +647,7 @@ bool Heroic::readLibrary(QList<Game *> &games)
             {
                 qCWarning(HeroicLog) << "Skipping Heroic game with no launch executable:" << game->id() << game->name()
                                      << "installDir:" << game->installDir();
-                delete game;
+                unusable.push_back(game);
             }
         };
 
@@ -688,6 +704,9 @@ bool Heroic::readLibrary(QList<Game *> &games)
         }
     }
 
+    m_settingsIdsWaiting = !Game::migrateSettingsIds(Game::Store::Heroic, games + unusable, m_steamIds);
+    qDeleteAll(unusable);
+
     m_scannedInstalls = installs;
     return true;
 }
@@ -699,14 +718,56 @@ void Heroic::finishScan()
         m_installs = m_scannedInstalls;
     }
     emit librariesChanged();
+
+    // GOG ids are numbers, so records without files to go by wait until Steam's games are known
+    if (m_settingsIdsWaiting)
+        Game::whenSteamIdsKnown(this, [this] { scanStore(); });
 }
+
+namespace
+{
+    // Covers are 1080x1440 and heroes 2560x1440, 6 and 15 MB once decoded, where a card shows one 300 wide. Decodes no
+    // larger than the size QML asked for, which may give only a width or only a height. Never scales up.
+    QImage decodeArtwork(QByteArray data, const QSize &requested)
+    {
+        QBuffer buffer{&data};
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader{&buffer};
+        if (const auto full = reader.size(); !full.isEmpty() && (requested.width() > 0 || requested.height() > 0))
+        {
+            QSize target;
+            // Big enough to fill both sides, so a cropped image stays sharp
+            if (requested.width() > 0 && requested.height() > 0)
+                target = full.scaled(requested, Qt::KeepAspectRatioByExpanding);
+            else if (requested.width() > 0)
+                target = {requested.width(), qMax(1, int(qint64(full.height()) * requested.width() / full.width()))};
+            else
+                target = {qMax(1, int(qint64(full.width()) * requested.height() / full.height())), requested.height()};
+            if (target.width() < full.width())
+                reader.setScaledSize(target);
+        }
+        return reader.read();
+    }
+
+    // Threads of its own. Library scans can hold the global pool's for a long time.
+    QThreadPool *artworkPool()
+    {
+        static const auto pool = [] {
+            auto p = new QThreadPool;
+            p->setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 4));
+            return p;
+        }();
+        return pool;
+    }
+} // namespace
 
 class HeroicImageFetcher : public QQuickImageResponse
 {
     Q_OBJECT
 
 public:
-    HeroicImageFetcher(const QString &url, const QSize &)
+    HeroicImageFetcher(const QString &url, const QSize &requestedSize)
+        : m_requestedSize{requestedSize}
     {
         if (url.isEmpty())
         {
@@ -718,12 +779,11 @@ public:
         const auto hash = QString::fromLatin1(QCryptographicHash::hash(url.toUtf8(), QCryptographicHash::Sha256).toHex());
         for (const auto &root : Heroic::instance()->roots())
         {
-            QFile heroicCache{root + "/images-cache/"_L1 + hash};
-            if (!heroicCache.exists() || !heroicCache.open(QIODevice::ReadOnly))
-                continue;
-            m_image = QImage::fromData(heroicCache.readAll());
-            emit finished();
-            return;
+            if (const QFileInfo heroicCache{root + "/images-cache/"_L1 + hash}; heroicCache.isReadable())
+            {
+                decodeLater(heroicCache.filePath(), {}, "Could not read cached image"_L1);
+                return;
+            }
         }
 
         QDir cache{QStandardPaths::writableLocation(QStandardPaths::CacheLocation)};
@@ -734,15 +794,11 @@ public:
         const QFileInfo cachedInfo{cachePath};
         if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            QFile file{cachePath};
-            if (file.open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file.readAll());
-            else
-                m_error = "Could not open cached file"_L1;
-            emit finished();
+            decodeLater(cachePath, {}, "Could not read cached image"_L1);
             return;
         }
 
+        // The callbacks run on the UI thread. Decoding starts back on the thread this response lives on.
         QPointer<HeroicImageFetcher> self{this};
         DownloadManager::instance()->download(
             QNetworkRequest{url},
@@ -758,20 +814,17 @@ public:
                 else
                     qCDebug(HeroicLog) << "Could not cache image:" << cachePath;
                 if (self)
-                    self->m_image = QImage::fromData(data);
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, data] { self->decodeLater({}, data, "Could not decode image"_L1); },
+                        Qt::QueuedConnection);
             },
             [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
-                if (!self)
-                    return;
-                QFile file{cachePath};
-                if (file.exists() && file.open(QIODevice::ReadOnly))
-                    self->m_image = QImage::fromData(file.readAll());
-                else
-                    self->m_error = "Could not download or find in cache"_L1;
-            },
-            [self] {
                 if (self)
-                    emit self->finished();
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, cachePath] { self->decodeLater(cachePath, {}, "Could not download or find in cache"_L1); },
+                        Qt::QueuedConnection);
             });
     }
 
@@ -779,6 +832,25 @@ public:
     QString errorString() const override { return m_error; }
 
 private:
+    // Reads path, or takes data, and decodes it on artworkPool(). finished() follows on this object's thread.
+    void decodeLater(const QString &path, const QByteArray &data, const QString &failure)
+    {
+        auto watcher = new QFutureWatcher<QImage>{this};
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, failure] {
+            m_image = watcher->result();
+            if (m_image.isNull())
+                m_error = failure;
+            emit finished();
+        });
+        watcher->setFuture(QtConcurrent::run(artworkPool(), [path, data, size = m_requestedSize] {
+            if (path.isEmpty())
+                return decodeArtwork(data, size);
+            QFile file{path};
+            return file.open(QIODevice::ReadOnly) ? decodeArtwork(file.readAll(), size) : QImage{};
+        }));
+    }
+
+    QSize m_requestedSize;
     QImage m_image;
     QString m_error;
 };

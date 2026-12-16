@@ -6,21 +6,113 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
+#include <QMutex>
 #include <QProcess>
 #include <QProcessEnvironment>
 #include <QRegularExpression>
 #include <QSet>
+#include <QSettings>
+#include <QStandardPaths>
 #include <QtEndian>
 
 #include "Aptabase.h"
 #include "GameStatus.h"
 #include "LaunchOptions.h"
+#include "Steam.h"
 #include "Wine.h"
 
 Q_LOGGING_CATEGORY(GameLaunchLog, "game.launch")
+Q_LOGGING_CATEGORY(GameSettingsLog, "game.settings")
 
 namespace
 {
+    // What settingsId() puts before a game's id. Empty for Steam, whose ids stay bare.
+    QLatin1StringView settingsIdStore(Game::Store store)
+    {
+        switch (store)
+        {
+        case Game::Store::Steam:
+            return {};
+        case Game::Store::Itch:
+            return "itch"_L1;
+        case Game::Store::Heroic:
+            return "heroic"_L1;
+        case Game::Store::Custom:
+            return "custom"_L1;
+        case Game::Store::Epic:
+            return "epic"_L1;
+        }
+        return {};
+    }
+
+    // Every key below path, relative to it, and an empty name when path is a key itself
+    QStringList keysUnder(QSettings &settings, const QString &path)
+    {
+        QStringList keys;
+        if (settings.contains(path))
+            keys << QString{};
+        settings.beginGroup(path);
+        keys += settings.allKeys();
+        settings.endGroup();
+        return keys;
+    }
+
+    QString keyBelow(const QString &path, const QString &key)
+    {
+        return key.isEmpty() ? path : path + '/' + key;
+    }
+
+    // Moves the records one game kept at from in settings to to, when they can only be its own. roots are the folders
+    // its files are in. Only a number can be a Steam app id: unless every file listed is inside roots, those records
+    // stay when Steam has a game with that id, and wait while Steam's games aren't known. Returns false when they wait.
+    bool moveLegacyRecords(QSettings &settings,
+                           const QString &from,
+                           const QString &to,
+                           const QString &oldId,
+                           const QStringList &roots,
+                           const std::optional<QSet<QString>> &steamIds)
+    {
+        const auto keys = keysUnder(settings, from);
+        if (keys.isEmpty())
+            return true;
+        if (!keysUnder(settings, to).isEmpty())
+        {
+            qCInfo(GameSettingsLog) << "Left" << from << "alone:" << to << "already has records";
+            return true;
+        }
+
+        QStringList paths;
+        for (const auto &key : keys)
+            for (const auto &value : settings.value(keyBelow(from, key)).toStringList())
+                if (value.startsWith('/'_L1))
+                    paths << QDir::cleanPath(value);
+        const auto inside = [&roots](const QString &path) {
+            return std::any_of(roots.cbegin(), roots.cend(), [&path](const QString &root) {
+                return path == root || path.startsWith(root + '/');
+            });
+        };
+
+        // Steam's ids are all digits, so only a numeric id can hold another game's records. Files inside this game's
+        // folders or prefix show they are this game's; otherwise the id is this game's alone when Steam doesn't use it.
+        const bool numeric = std::all_of(oldId.cbegin(), oldId.cend(), [](QChar c) { return c.isDigit(); });
+        if (numeric && (paths.isEmpty() || !std::all_of(paths.cbegin(), paths.cend(), inside)))
+        {
+            if (!steamIds)
+                return false;
+            if (steamIds->contains(oldId))
+            {
+                qCInfo(GameSettingsLog) << "Left" << from << "where it is: Steam has a game with that id too";
+                return true;
+            }
+        }
+
+        for (const auto &key : keys)
+            settings.setValue(keyBelow(to, key), settings.value(keyBelow(from, key)));
+        settings.remove(from);
+        qCInfo(GameSettingsLog) << "Moved" << from << "to" << to;
+        return true;
+    }
+
     // e_machine from the header of an ELF file, or 0 if it isn't one
     quint16 elfMachine(QFile &raw)
     {
@@ -544,6 +636,129 @@ Game::Game(QObject *parent)
     : QObject{parent}
 {}
 
+QString Game::settingsId() const
+{
+    // A Flatpak app id already belongs to one store
+    if (!m_flatpakAppId.isEmpty())
+        return legacySettingsId();
+    const auto prefix = settingsIdStore(store());
+    return prefix.isEmpty() ? m_id : QString{prefix} + '/' + m_id;
+}
+
+bool Game::migrateSettingsIds(Store store,
+                              const QList<Game *> &games,
+                              const std::optional<QSet<QString>> &steamIds,
+                              bool complete)
+{
+    if (store == Store::Steam || games.isEmpty())
+        return true;
+
+    // Stores scan side by side. Each one's QSettings has to see what the last one moved.
+    static QMutex mutex;
+    QMutexLocker lock{&mutex};
+    QSettings settings;
+    const auto storeName = QString::fromLatin1(QMetaEnum::fromType<Store>().valueToKey(static_cast<quint64>(store)));
+    const auto marker = "settingsIdMigration/"_L1 + storeName;
+    if (settings.value(marker).toBool())
+        return true;
+
+    // Mod groups, and uevrConfigOwner, which holds a key per game. preferredMod is keyed by store as well.
+    auto groups = settings.childGroups();
+    groups.removeAll("preferredMod"_L1);
+    groups.removeAll("settingsIdMigration"_L1);
+
+    // An id spelled like one of these would take that store's new records along with its own
+    const auto spelledLikeStore = [](const QString &id) {
+        for (const auto other : {Store::Itch, Store::Heroic, Store::Custom, Store::Epic})
+            if (id == settingsIdStore(other))
+                return true;
+        return false;
+    };
+
+    bool waiting = false;
+    for (const auto *game : games)
+    {
+        const auto oldId = game->legacySettingsId();
+        const auto newId = game->settingsId();
+        if (game->m_id.isEmpty() || oldId == newId || spelledLikeStore(oldId))
+            continue;
+
+        QStringList roots;
+        for (const auto &root : game->layoutRoots())
+            if (root.size() > 1)
+                roots << root;
+        // .NET and UEVR keep their records in the prefix
+        if (const auto prefix = QDir::cleanPath(game->winePrefix()); prefix.size() > 1)
+            roots << prefix;
+        for (const auto &group : std::as_const(groups))
+            if (!moveLegacyRecords(settings, group + '/' + oldId, group + '/' + newId, oldId, roots, steamIds))
+                waiting = true;
+        // The store is part of this key, so it can't be anyone else's
+        moveLegacyRecords(settings,
+                          "preferredMod/%1/%2"_L1.arg(storeName, oldId),
+                          "preferredMod/%1/%2"_L1.arg(storeName, newId),
+                          oldId,
+                          {},
+                          QSet<QString>{});
+
+        // UEVR profile backups are kept in a folder named after the game and its settingsId, as UevrProfiles'
+        // backupDirFor() spells it
+        const auto backups = [game](const QString &id) {
+            static const QRegularExpression unsafe{R"([^A-Za-z0-9 ._()+-])"_L1};
+            auto name = game->name() + " ("_L1 + id + ')'_L1;
+            name.replace(unsafe, "_"_L1);
+            return QStandardPaths::writableLocation(QStandardPaths::AppDataLocation) + "/uevr-profile-backups/"_L1 + name;
+        };
+        if (const auto from = backups(oldId), to = backups(newId); QFileInfo{from}.isDir() && !QFileInfo::exists(to))
+        {
+            if (QDir{}.rename(from, to))
+                qCInfo(GameSettingsLog) << "Moved" << from << "to" << to;
+            else
+                qCWarning(GameSettingsLog) << "Could not move" << from << "to" << to;
+        }
+    }
+
+    // A scan that missed some of the store's games tries again next time for them
+    if (!waiting && complete)
+        settings.setValue(marker, true);
+    settings.sync();
+    return !waiting;
+}
+
+std::optional<QSet<QString>> Game::steamIdsForMigration()
+{
+    const auto steam = Steam::instance();
+    QSet<QString> ids;
+    for (const auto *game : steam->games())
+        ids.insert(game->id());
+    // An empty list is only an answer once a scan has read the library, which waits for a Rescan when autoscan is off
+    if (steam->storeRoot().isEmpty() || !ids.isEmpty() || steam->hasPublishedScan())
+        return ids;
+    return std::nullopt;
+}
+
+void Game::whenSteamIdsKnown(QObject *context, const std::function<void()> &then)
+{
+    if (steamIdsForMigration())
+    {
+        then();
+        return;
+    }
+    // Every rescan of a waiting store asks again. One callback each is enough: it rescans the store.
+    static QSet<QObject *> waiting;
+    if (waiting.contains(context))
+        return;
+    waiting.insert(context);
+    auto connection = std::make_shared<QMetaObject::Connection>();
+    *connection = connect(Steam::instance(), &::Store::scanningChanged, context, [connection, context, then] {
+        if (!steamIdsForMigration())
+            return;
+        QObject::disconnect(*connection);
+        waiting.remove(context);
+        then();
+    });
+}
+
 QString Game::resolveWindowsPath(const QString &root, const QString &relative)
 {
     auto path = root;
@@ -670,6 +885,9 @@ void Game::launchExecutable(const LaunchOption &lo) const
     auto process = new QProcess;
     const auto workDir = !m_installDir.isEmpty() ? m_installDir : QFileInfo{lo.executable}.absolutePath();
     process->setWorkingDirectory(workDir);
+    // Nothing reads what the game prints, and QProcess would keep all of it in memory for as long as it runs
+    process->setStandardOutputFile(QProcess::nullDevice());
+    process->setStandardErrorFile(QProcess::nullDevice());
     if (!options.env.isEmpty())
     {
         auto env = QProcessEnvironment::systemEnvironment();
@@ -1001,7 +1219,7 @@ void Game::detectArchitectures()
                         "unknown-pe-architecture-bug"_L1,
                         {{"pe-arch"_L1, machine},
                          {"game-id", m_id},
-                         {"executable", exe.executable},
+                         {"executable", QFileInfo{exe.executable}.fileName()},
                          {"store", QMetaEnum::fromType<Store>().valueToKey(static_cast<quint64>(store()))}});
                     break;
                 }
@@ -1035,7 +1253,7 @@ void Game::detectArchitectures()
                         "unknown-elf-architecture-bug"_L1,
                         {{"elf-arch"_L1, machine},
                          {"game-id", m_id},
-                         {"executable", exe.executable},
+                         {"executable", QFileInfo{exe.executable}.fileName()},
                          {"store", QMetaEnum::fromType<Store>().valueToKey(static_cast<quint64>(store()))}});
                     break;
                 }

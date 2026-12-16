@@ -1478,6 +1478,7 @@ void GameStatus::retargetGames(const QList<Game *> &previous, const QList<Game *
 void GameStatus::rescanLibraries()
 {
     CustomUEVR::instance()->refreshReleases();
+    Steam::instance()->readEverythingNextScan();
     for (Store *store : std::initializer_list<Store *>{
              Steam::instance(), Heroic::instance(), Epic::instance(), Itch::instance(), CustomGames::instance()})
         store->scanStore();

@@ -32,6 +32,8 @@ public:
     Q_INVOKABLE void scanStore();
     int count() const;
     bool scanning() const { return m_scanning; }
+    // True once a scan has put its games in the model, even when it found none
+    bool hasPublishedScan() const { return m_published; }
 
 signals:
     void countChanged();
@@ -54,7 +56,9 @@ protected:
 
     // UI thread, before the worker starts. Snapshot anything the worker needs from other UI-thread objects.
     virtual void prepareScan() {}
-    // Worker thread. Append parentless Game objects. Do not touch the model, m_games, or objects that live on the UI thread.
+    // Worker thread. Append parentless Game objects. Games this store published before may be handed back as they are when
+    // nothing about them changed; they stay in place rather than being replaced, so don't call into them here. Do not touch
+    // the model, m_games, or other objects that live on the UI thread.
     // Return false to leave the current games in place, for example when that store is not installed.
     virtual bool readLibrary(QList<Game *> &games) = 0;
     // UI thread, after the new games are in the model and before scanning goes back to false.
@@ -74,6 +78,7 @@ private:
     QFuture<void> m_scanFuture;
     bool m_autoscan = true;
     bool m_scanning = false;
+    bool m_published = false;
     bool m_activeScan = false;
     bool m_scanAgain = false;
     bool m_launcher = false;

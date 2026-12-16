@@ -80,6 +80,9 @@ public:
 
     // Parse one app's binary VDF sections. Thread-safe; returns nullopt if the app is absent.
     std::optional<QList<SectionData>> parseApp(AppId_t appId);
+    // Forget the bytes read from disk. Steam's cache is several megabytes and only needed while a library scan runs;
+    // the next parseApp() reads it again.
+    void release();
 
     // For debug purposes only - dump every app's info into files in the cache directory
     void dumpAppInfo();

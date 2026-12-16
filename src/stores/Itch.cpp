@@ -1,9 +1,12 @@
 #include "Itch.h"
 
+#include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
 #include <QDirIterator>
 #include <QFileInfo>
+#include <QFutureWatcher>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLoggingCategory>
@@ -16,6 +19,8 @@
 #include <QStandardPaths>
 #include <QTemporaryDir>
 #include <QThread>
+#include <QThreadPool>
+#include <QtConcurrent>
 
 #include "Aptabase.h"
 #include "DownloadManager.h"
@@ -152,8 +157,15 @@ public:
                 {
                     m_lastPlayed = QDateTime::fromString(matchedTouched, Qt::ISODateWithMs);
 
-                    const auto verdict = QJsonDocument::fromJson(matchedVerdict).object();
-                    const auto &candidates = verdict["candidates"_L1].toArray();
+                    // Flavors are butler's names for what a candidate is:
+                    // https://github.com/itchio/dash/blob/master/types.go
+                    // Kaon starts native builds itself and Windows scripts and installers through Wine. Anything made
+                    // for another runtime (love, html, jar, ROMs, DOS...) is left out, so it never passes for a Linux
+                    // build. Programs come before scripts, and installers last, so they are what the game starts with.
+                    QList<LaunchOption> programs;
+                    QList<LaunchOption> scripts;
+                    QList<LaunchOption> installers;
+                    const auto candidates = QJsonDocument::fromJson(matchedVerdict)["candidates"_L1].toArray();
                     for (const auto &candidate : candidates)
                     {
                         const auto relPath = candidate["path"_L1].toString();
@@ -163,20 +175,40 @@ public:
                         lo.executable = resolveWindowsPath(m_installDir, relPath);
                         if (!QFileInfo{lo.executable}.isFile())
                             continue;
-                        const auto flavor = candidate["flavor"_L1].toString().toLower();
-                        if (flavor == "linux"_L1 || flavor == "script"_L1)
-                            lo.platform = Platform::Linux;
-                        else if (flavor == "macos"_L1 || flavor == "osx"_L1)
-                            lo.platform = Platform::MacOS;
-                        else if (flavor == "windows"_L1 || flavor == "exe"_L1)
-                            lo.platform = Platform::Windows;
-                        else if (flavor == "html"_L1 || flavor == "jar"_L1)
-                            continue;
+                        // A verdict without one can only be trusted for a Windows file name
+                        auto flavor = candidate["flavor"_L1].toString();
+                        if (flavor.isEmpty())
+                        {
+                            const auto suffix = QFileInfo{lo.executable}.suffix().toLower();
+                            if (suffix == "exe"_L1)
+                                flavor = "windows"_L1;
+                            else if (suffix == "bat"_L1 || suffix == "cmd"_L1)
+                                flavor = "windows-script"_L1;
+                            else if (suffix == "msi"_L1)
+                                flavor = "msi"_L1;
+                        }
+
+                        const auto add = [&lo](Platform platform, QList<LaunchOption> &to) {
+                            lo.platform = platform;
+                            to << lo;
+                        };
+                        if (flavor == "windows"_L1)
+                            add(Platform::Windows, programs);
+                        else if (flavor == "linux"_L1)
+                            add(Platform::Linux, programs);
+                        else if (flavor == "macos"_L1 || flavor == "app-macos"_L1)
+                            add(Platform::MacOS, programs);
+                        else if (flavor == "windows-script"_L1)
+                            add(Platform::Windows, scripts);
+                        else if (flavor == "script"_L1)
+                            add(Platform::Linux, scripts);
+                        else if (flavor == "msi"_L1)
+                            add(Platform::Windows, installers);
                         else
-                            lo.platform =
-                                lo.executable.endsWith(".exe"_L1, Qt::CaseInsensitive) ? Platform::Windows : Platform::Linux;
-                        m_executables[m_executables.size()] = lo;
+                            qCDebug(ItchLog) << "Leaving out" << lo.executable << "of flavor" << flavor;
                     }
+                    for (const auto &lo : programs + scripts + installers)
+                        m_executables[m_executables.size()] = lo;
                 }
             }
         }
@@ -281,6 +313,8 @@ void Itch::prepareScan()
     discover(false);
     m_defaultWine = Wine::instance()->whichWine();
     m_defaultPrefix = Wine::instance()->defaultWinePrefix();
+    m_steamIds = Game::steamIdsForMigration();
+    m_settingsIdsWaiting = false;
 }
 
 bool Itch::readLibrary(QList<Game *> &games)
@@ -298,14 +332,21 @@ bool Itch::readLibrary(QList<Game *> &games)
             while (q.next())
                 installLocations.push_back(q.value(0).toString());
 
+    // Only butler.db lists every install location. Without it, or with one of them missing (a drive that isn't mounted),
+    // the scan can miss games, and their mod records wait for a scan that sees them.
+    bool complete = !installLocations.isEmpty();
     if (installLocations.isEmpty())
     {
         qCDebug(ItchLog) << "Could not open butler.db, falling back to scanning %1/apps"_L1.arg(m_itchRoot);
         installLocations.append(m_itchRoot + "/apps"_L1);
     }
 
+    // Kept until their mod records have moved
+    QList<Game *> unusable;
     for (const auto &location : installLocations)
     {
+        if (!QFileInfo{location}.isDir())
+            complete = false;
         QDirIterator apps{location};
         while (apps.hasNext())
         {
@@ -318,19 +359,70 @@ bool Itch::readLibrary(QList<Game *> &games)
             if (auto g = new ItchGame{apps.filePath(), m_defaultWine, m_defaultPrefix, nullptr}; g->isValid())
                 games.push_back(g);
             else
-                delete g;
+                unusable.push_back(g);
         }
     }
+    // A game whose receipt couldn't be read has no id to move records to yet
+    for (const auto *game : games + unusable)
+        if (game->id().isEmpty())
+            complete = false;
+    m_settingsIdsWaiting = !Game::migrateSettingsIds(Game::Store::Itch, games + unusable, m_steamIds, complete);
+    qDeleteAll(unusable);
 
     return true;
 }
+
+void Itch::finishScan()
+{
+    // itch ids are numbers, as Steam's are, so records without files to go by wait until Steam's games are known
+    if (m_settingsIdsWaiting)
+        Game::whenSteamIdsKnown(this, [this] { scanStore(); });
+}
+
+namespace
+{
+    // Store art is far bigger than where it is shown, e.g. a card 300 wide. Decodes no larger than the size QML asked
+    // for, which may give only a width or only a height. Never scales up.
+    QImage decodeArtwork(QByteArray data, const QSize &requested)
+    {
+        QBuffer buffer{&data};
+        buffer.open(QIODevice::ReadOnly);
+        QImageReader reader{&buffer};
+        if (const auto full = reader.size(); !full.isEmpty() && (requested.width() > 0 || requested.height() > 0))
+        {
+            QSize target;
+            // Big enough to fill both sides, so a cropped image stays sharp
+            if (requested.width() > 0 && requested.height() > 0)
+                target = full.scaled(requested, Qt::KeepAspectRatioByExpanding);
+            else if (requested.width() > 0)
+                target = {requested.width(), qMax(1, int(qint64(full.height()) * requested.width() / full.width()))};
+            else
+                target = {qMax(1, int(qint64(full.width()) * requested.height() / full.height())), requested.height()};
+            if (target.width() < full.width())
+                reader.setScaledSize(target);
+        }
+        return reader.read();
+    }
+
+    // Threads of its own. Library scans can hold the global pool's for a long time.
+    QThreadPool *artworkPool()
+    {
+        static const auto pool = [] {
+            auto p = new QThreadPool;
+            p->setMaxThreadCount(qBound(1, QThread::idealThreadCount() / 2, 4));
+            return p;
+        }();
+        return pool;
+    }
+} // namespace
 
 class ItchImageFetcher : public QQuickImageResponse
 {
     Q_OBJECT
 
 public:
-    ItchImageFetcher(const QString &url, const QSize &)
+    ItchImageFetcher(const QString &url, const QSize &requestedSize)
+        : m_requestedSize{requestedSize}
     {
         if (url.isEmpty())
         {
@@ -348,15 +440,11 @@ public:
         const QFileInfo cachedInfo{cachePath};
         if (cachedInfo.exists() && cachedInfo.lastModified().daysTo(QDateTime::currentDateTime()) < 30)
         {
-            QFile file{cachePath};
-            if (file.open(QIODevice::ReadOnly))
-                m_image = QImage::fromData(file.readAll());
-            else
-                m_error = "Could not open cached file"_L1;
-            emit finished();
+            decodeLater(cachePath, {}, "Could not read cached image"_L1);
             return;
         }
 
+        // The callbacks run on the UI thread. Decoding starts back on the thread this response lives on.
         QPointer<ItchImageFetcher> self{this};
         DownloadManager::instance()->download(
             QNetworkRequest{url},
@@ -372,20 +460,17 @@ public:
                 else
                     qCDebug(ItchLog) << "Could not cache image:" << cachePath;
                 if (self)
-                    self->m_image = QImage::fromData(data);
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, data] { self->decodeLater({}, data, "Could not decode image"_L1); },
+                        Qt::QueuedConnection);
             },
             [self, cachePath](const QNetworkReply::NetworkError, const QString &) {
-                if (!self)
-                    return;
-                QFile file{cachePath};
-                if (file.exists() && file.open(QIODevice::ReadOnly))
-                    self->m_image = QImage::fromData(file.readAll());
-                else
-                    self->m_error = "Could not download or find in cache"_L1;
-            },
-            [self] {
                 if (self)
-                    emit self->finished();
+                    QMetaObject::invokeMethod(
+                        self,
+                        [self, cachePath] { self->decodeLater(cachePath, {}, "Could not download or find in cache"_L1); },
+                        Qt::QueuedConnection);
             });
     }
 
@@ -393,6 +478,25 @@ public:
     QString errorString() const override { return m_error; }
 
 private:
+    // Reads path, or takes data, and decodes it on artworkPool(). finished() follows on this object's thread.
+    void decodeLater(const QString &path, const QByteArray &data, const QString &failure)
+    {
+        auto watcher = new QFutureWatcher<QImage>{this};
+        connect(watcher, &QFutureWatcherBase::finished, this, [this, watcher, failure] {
+            m_image = watcher->result();
+            if (m_image.isNull())
+                m_error = failure;
+            emit finished();
+        });
+        watcher->setFuture(QtConcurrent::run(artworkPool(), [path, data, size = m_requestedSize] {
+            if (path.isEmpty())
+                return decodeArtwork(data, size);
+            QFile file{path};
+            return file.open(QIODevice::ReadOnly) ? decodeArtwork(file.readAll(), size) : QImage{};
+        }));
+    }
+
+    QSize m_requestedSize;
     QImage m_image;
     QString m_error;
 };

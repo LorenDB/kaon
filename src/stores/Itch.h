@@ -24,10 +24,14 @@ private:
     void discover(bool report);
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
+    void finishScan() final;
 
     QString m_itchRoot;
     QString m_defaultWine;
     QString m_defaultPrefix;
+    // For Game::migrateSettingsIds(), from the UI thread before the scan
+    std::optional<QSet<QString>> m_steamIds;
+    bool m_settingsIdsWaiting = false;
 };
 
 class ItchImageCache : public QQuickAsyncImageProvider

@@ -50,6 +50,9 @@ private:
     mutable QMutex m_installsMutex;
     QList<Install> m_installs;
     QList<Install> m_scannedInstalls;
+    // For Game::migrateSettingsIds(), from the UI thread before the scan
+    std::optional<QSet<QString>> m_steamIds;
+    bool m_settingsIdsWaiting = false;
 };
 
 class HeroicImageCache : public QQuickAsyncImageProvider

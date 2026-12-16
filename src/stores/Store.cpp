@@ -4,6 +4,7 @@
 #include <functional>
 
 #include <QLoggingCategory>
+#include <QSet>
 #include <QSettings>
 #include <QThread>
 #include <QTimer>
@@ -164,17 +165,26 @@ void Store::startScan()
             publish = false;
         }
 
+        // Games the store kept from its last scan already live on the UI thread
+        const auto uiThread = thread();
+        for (auto *game : games)
+            if (game->thread() != uiThread)
+                game->moveToThread(uiThread);
+
         if (!publish)
         {
-            for (auto *game : games)
-                delete game;
-            QMetaObject::invokeMethod(this, [this] { endScan(); }, Qt::QueuedConnection);
+            QMetaObject::invokeMethod(
+                this,
+                [this, games] {
+                    for (auto *game : games)
+                        if (!m_games.contains(game))
+                            delete game;
+                    endScan();
+                },
+                Qt::QueuedConnection);
             return;
         }
 
-        const auto uiThread = thread();
-        for (auto *game : games)
-            game->moveToThread(uiThread);
         QMetaObject::invokeMethod(this, [this, games] { publishScan(games); }, Qt::QueuedConnection);
     });
 }
@@ -196,9 +206,12 @@ void Store::publishScan(const QList<Game *> &games)
     endResetModel();
     GamesFilterModel::instance()->retargetAfterReset(announce);
 
+    const QSet<Game *> kept{games.cbegin(), games.cend()};
     for (auto *game : previous)
-        game->deleteLater();
+        if (!kept.contains(game))
+            game->deleteLater();
 
+    m_published = true;
     finishScan();
     endScan();
 }

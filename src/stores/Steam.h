@@ -1,11 +1,13 @@
 #pragma once
 
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QHash>
 #include <QQmlEngine>
 #include <QStringList>
 #include <QVariant>
 
+#include <atomic>
 #include <optional>
 
 #include "Store.h"
@@ -35,6 +37,10 @@ public:
     // What the player typed into a game's launch options in Steam, read from the settings of whoever used that Steam
     // last. Empty when there are none. Null when the game isn't from Steam, or its settings can't be read.
     std::optional<QString> launchOptions(const Game *game);
+
+    // The next scan builds every app again instead of keeping the ones whose inputs look unchanged. For the player's
+    // own Rescan: changes deep inside an install folder (anticheat, upscaler files, artwork) don't show in those inputs.
+    void readEverythingNextScan() { m_readEverything = true; }
 
 signals:
     void hasSteamVRChanged(bool state);
@@ -73,6 +79,8 @@ private:
         bool readable = false;
         // By app id
         QHash<QString, QString> launchOptions;
+        // When launchOptions() last looked for a newer file
+        QElapsedTimer checked;
     };
     // By the path of the Steam install
     QHash<QString, LocalConfig> m_localConfigs;
@@ -100,4 +108,16 @@ private:
     QDateTime m_scannedAppInfoMtime;
     QStringList m_watchPaths;
     QStringList m_scannedWatchPaths;
+
+    // What the last scan built each app from, by Steam install and app id. A rescan keeps the Game when that hasn't
+    // changed, instead of walking its install folder again. Only readLibrary() uses this, and scans never overlap.
+    struct ScannedGame
+    {
+        QByteArray inputs;
+        // Published by that scan and still in m_games. Null for an app with nothing to launch.
+        Game *game = nullptr;
+    };
+    QHash<QString, ScannedGame> m_scannedGames;
+    // Set on the UI thread, taken by the scan thread
+    std::atomic_bool m_readEverything = false;
 };

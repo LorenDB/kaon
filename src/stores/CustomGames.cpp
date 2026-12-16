@@ -180,7 +180,9 @@ namespace
         return json;
     }
 
-    bool readConfigArray(const QString &path, QJsonArray *out)
+    // False when the file can't be read or doesn't hold a list, with why in error, in words meant for the user. Such a
+    // file is copied aside first, so the games still in it can be got back whatever happens to it later.
+    bool readConfigArray(const QString &path, QJsonArray *out, QString *error = nullptr)
     {
         QFile file{path};
         if (!file.exists())
@@ -191,17 +193,49 @@ namespace
         if (!file.open(QIODevice::ReadOnly))
         {
             qCWarning(CustomGameLog) << "Failed to read custom games config:" << file.errorString();
+            if (error)
+                *error = "Kaon couldn't open its list of games added by hand, %1: %2"_L1.arg(path, file.errorString());
             return false;
+        }
+        const auto raw = file.readAll();
+        // An empty file has no games to lose
+        if (raw.trimmed().isEmpty())
+        {
+            *out = {};
+            return true;
         }
         QJsonParseError parseError{};
-        const auto doc = QJsonDocument::fromJson(file.readAll(), &parseError);
-        if (parseError.error != QJsonParseError::NoError || !doc.isArray())
+        const auto doc = QJsonDocument::fromJson(raw, &parseError);
+        if (parseError.error == QJsonParseError::NoError && doc.isArray())
         {
-            qCWarning(CustomGameLog) << "Failed to parse custom games config:" << parseError.errorString();
-            return false;
+            *out = doc.array();
+            return true;
         }
-        *out = doc.array();
-        return true;
+
+        qCWarning(CustomGameLog).noquote()
+            << "Failed to parse custom games config" << path << "at offset" << parseError.offset << ":"
+            << (parseError.error != QJsonParseError::NoError ? parseError.errorString() : "it isn't a list"_L1);
+        // Named after when the file was last written. Reading the same file again finds its copy instead of making another.
+        const auto stamped = "%1.corrupt-%2"_L1.arg(path, QFileInfo{path}.lastModified().toString("yyyyMMdd-HHmmss"_L1));
+        auto copy = stamped;
+        bool kept = false;
+        for (int i = 2; !kept && QFileInfo::exists(copy); ++i)
+        {
+            if (QFile saved{copy}; saved.open(QIODevice::ReadOnly) && saved.readAll() == raw)
+                kept = true;
+            else
+                copy = stamped + '-'_L1 + QString::number(i);
+        }
+        if (QFile written{copy}; !kept && written.open(QIODevice::WriteOnly | QIODevice::NewOnly))
+            kept = written.write(raw) == raw.size();
+        if (kept)
+            qCWarning(CustomGameLog) << "A copy of it is at" << copy;
+        else
+            qCWarning(CustomGameLog) << "Could not copy it to" << copy;
+        if (error)
+            *error = "Kaon couldn't read its list of games added by hand, %1. A copy is at %2. Fix or remove the "
+                     "file, then try again."_L1.arg(path, copy);
+        return false;
     }
 
     // Pictures picked for a game are copied here, named after the game, so they stay when the originals are moved
@@ -298,55 +332,70 @@ Game *CustomGames::addGame(const QString &name,
                            const QString &winePrefix,
                            const QVariantMap &artwork)
 {
-    if (QFileInfo fi{executable}; fi.exists() && fi.isFile())
+    m_addGameError.clear();
+    if (QFileInfo fi{executable}; !fi.exists() || !fi.isFile())
     {
-        if (auto g = new CustomGame{name, executable, wine, winePrefix, this}; g->isValid())
-        {
-            // A picture that can't be copied is left out. The game is still worth adding, and the picture can be set
-            // again from its page.
-            QString error;
-            g->setArtwork(keepArtwork(g->id(), "card"_L1, artwork.value("card"_L1).toString(), &error),
-                          keepArtwork(g->id(), "hero"_L1, artwork.value("hero"_L1).toString(), &error),
-                          keepArtwork(g->id(), "logo"_L1, artwork.value("logo"_L1).toString(), &error));
-            if (!error.isEmpty())
-                qCWarning(CustomGameLog).noquote() << error;
-
-            beginInsertRows({}, m_games.size(), m_games.size());
-            m_games.push_back(g);
-            endInsertRows();
-            {
-                // Merge into the on-disk file so adding a game before initial scan finishes (or while
-                // another custom game lives on an unmounted drive) never erases existing entries.
-                QMutexLocker lock{&m_configMutex};
-                const auto path = configFilePath();
-                QJsonArray arr;
-                if (readConfigArray(path, &arr))
-                {
-                    const auto serialized = serializeGame(g);
-                    const auto id = g->id();
-                    bool replaced = false;
-                    for (int i = 0; i < arr.size(); ++i)
-                    {
-                        if (!id.isEmpty() && arr.at(i).toObject()["id"_L1].toString() == id)
-                        {
-                            arr[i] = serialized;
-                            replaced = true;
-                            break;
-                        }
-                    }
-                    if (!replaced)
-                        arr.push_back(serialized);
-                    writeConfigArray(path, arr);
-                }
-            }
-            scanAgainIfBusy();
-            return g;
-        }
-        else
-            g->deleteLater();
+        m_addGameError = "Kaon can't find %1."_L1.arg(executable);
+        return nullptr;
+    }
+    auto g = new CustomGame{name, executable, wine, winePrefix, this};
+    if (!g->isValid())
+    {
+        m_addGameError = "Kaon can't use %1 as the game's executable."_L1.arg(executable);
+        g->deleteLater();
+        return nullptr;
     }
 
-    return nullptr;
+    // A picture that can't be copied is left out. The game is still worth adding, and the picture can be set
+    // again from its page.
+    QString error;
+    g->setArtwork(keepArtwork(g->id(), "card"_L1, artwork.value("card"_L1).toString(), &error),
+                  keepArtwork(g->id(), "hero"_L1, artwork.value("hero"_L1).toString(), &error),
+                  keepArtwork(g->id(), "logo"_L1, artwork.value("logo"_L1).toString(), &error));
+    if (!error.isEmpty())
+        qCWarning(CustomGameLog).noquote() << error;
+
+    bool saved = false;
+    {
+        // Merge into the on-disk file so adding a game before initial scan finishes (or while
+        // another custom game lives on an unmounted drive) never erases existing entries.
+        QMutexLocker lock{&m_configMutex};
+        const auto path = configFilePath();
+        QJsonArray arr;
+        if (readConfigArray(path, &arr, &m_addGameError))
+        {
+            const auto serialized = serializeGame(g);
+            const auto id = g->id();
+            bool replaced = false;
+            for (int i = 0; i < arr.size(); ++i)
+            {
+                if (!id.isEmpty() && arr.at(i).toObject()["id"_L1].toString() == id)
+                {
+                    arr[i] = serialized;
+                    replaced = true;
+                    break;
+                }
+            }
+            if (!replaced)
+                arr.push_back(serialized);
+            saved = writeConfigArray(path, arr);
+            if (!saved)
+                m_addGameError = "Kaon couldn't save the game to %1."_L1.arg(path);
+        }
+    }
+    // A game that isn't in the file would be gone the next time the library loads
+    if (!saved)
+    {
+        pruneArtwork(g->id(), {});
+        g->deleteLater();
+        return nullptr;
+    }
+
+    beginInsertRows({}, m_games.size(), m_games.size());
+    m_games.push_back(g);
+    endInsertRows();
+    scanAgainIfBusy();
+    return g;
 }
 
 QVariantMap CustomGames::details(Game *game) const
@@ -407,8 +456,8 @@ QString CustomGames::editGame(Game *game, const QVariantMap &fields)
         QMutexLocker lock{&m_configMutex};
         const auto path = configFilePath();
         QJsonArray arr;
-        if (!readConfigArray(path, &arr))
-            return "Kaon couldn't read its list of games added by hand."_L1;
+        if (QString readError; !readConfigArray(path, &arr, &readError))
+            return readError;
         bool found = false;
         for (int i = 0; i < arr.size(); ++i)
         {
@@ -478,35 +527,39 @@ void CustomGames::prepareScan()
 {
     m_defaultWine = Wine::instance()->whichWine();
     m_defaultPrefix = Wine::instance()->defaultWinePrefix();
+    m_steamIds = Game::steamIdsForMigration();
 }
 
 bool CustomGames::readLibrary(QList<Game *> &games)
 {
-    QByteArray raw;
+    QJsonArray arr;
     {
         QMutexLocker lock{&m_configMutex};
-        QFile config{configFilePath()};
-        if (!config.exists())
+        const auto path = configFilePath();
+        if (!QFileInfo::exists(path))
             return false;
 
-        if (!config.open(QIODevice::ReadOnly))
+        // A list that can't be read leaves the games on show as they are, rather than an empty library
+        if (!readConfigArray(path, &arr))
         {
-            qCWarning(CustomGameLog) << "Failed to read custom games config";
             Aptabase::instance()->track("failed-loading-custom-games-bug");
             return false;
         }
-        raw = config.readAll();
     }
 
     qCDebug(CustomGameLog) << "Scanning custom library";
-    const auto arr = QJsonDocument::fromJson(raw).array();
-    for (const auto &game : arr)
+    // Kept until their mod records have moved, so a game on a drive that isn't mounted keeps them too
+    QList<Game *> unusable;
+    for (const auto &game : std::as_const(arr))
     {
         if (auto g = new CustomGame{game.toObject(), m_defaultWine, m_defaultPrefix, nullptr}; g->isValid())
             games.push_back(g);
         else
-            delete g;
+            unusable.push_back(g);
     }
+    // Ids made by QUuid are never a number, so nothing here waits for Steam's library
+    Game::migrateSettingsIds(Game::Store::Custom, games + unusable, m_steamIds);
+    qDeleteAll(unusable);
 
     return true;
 }
