@@ -2,6 +2,7 @@
 
 #include <utility>
 
+#include <QJSEngine>
 #include <QMetaObject>
 #include <QSettings>
 
@@ -93,6 +94,8 @@ GamesFilterModel *GamesFilterModel::instance()
 
 GamesFilterModel *GamesFilterModel::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

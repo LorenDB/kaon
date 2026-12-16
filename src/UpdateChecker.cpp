@@ -1,6 +1,7 @@
 #include "UpdateChecker.h"
 
 #include <QCoreApplication>
+#include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QSettings>
@@ -35,6 +36,8 @@ UpdateChecker *UpdateChecker::instance()
 
 UpdateChecker *UpdateChecker::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

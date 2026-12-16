@@ -6,6 +6,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -175,6 +176,8 @@ UevrProfileCatalog *UevrProfileCatalog::instance()
 
 UevrProfileCatalog *UevrProfileCatalog::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

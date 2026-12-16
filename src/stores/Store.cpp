@@ -3,6 +3,7 @@
 #include <exception>
 #include <functional>
 
+#include <QJSEngine>
 #include <QLoggingCategory>
 #include <QSet>
 #include <QSettings>
@@ -32,6 +33,9 @@ namespace
 Store::Store(QObject *parent, Start start)
     : QAbstractListModel{parent}
 {
+    // Each store is a QML singleton. The engine deletes one it owns when main() returns, while a scan may still be
+    // running on the thread pool.
+    QJSEngine::setObjectOwnership(this, QJSEngine::CppOwnership);
     connect(this, &Store::rowsInserted, this, &Store::countChanged);
     connect(this, &Store::rowsRemoved, this, &Store::countChanged);
     connect(this, &Store::modelReset, this, &Store::countChanged);

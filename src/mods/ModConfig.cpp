@@ -3,6 +3,8 @@
 #include <QDebug>
 #include <QFile>
 #include <QFileInfo>
+#include <QJSEngine>
+#include <QPointer>
 #include <QSaveFile>
 #include <QtMath>
 
@@ -1463,6 +1465,8 @@ ModConfigs *ModConfigs::instance()
 
 ModConfigs *ModConfigs::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

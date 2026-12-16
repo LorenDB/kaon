@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFileSystemWatcher>
 #include <QGuiApplication>
+#include <QJSEngine>
 #include <QKeyEvent>
 #include <QLoggingCategory>
 #include <QQuickWindow>
@@ -699,6 +700,8 @@ Gamepad *Gamepad::instance()
 
 Gamepad *Gamepad::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

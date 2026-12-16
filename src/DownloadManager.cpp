@@ -448,7 +448,17 @@ void DownloadManager::downloadNextInQueue()
                 if (part)
                     QFile::remove(part->fileName());
                 const auto body = part ? *errorBody : reply->readAll();
+                auto error = reply->error() != QNetworkReply::NoError ? reply->error() : QNetworkReply::ContentAccessDenied;
                 auto message = GitHub::instance()->observe(reply, body);
+                // Every cancel the user asks for goes through cancel(). An abort without one is the transfer timeout,
+                // and callers stay quiet about OperationCanceledError, so it must not look like a cancel.
+                if (error == QNetworkReply::OperationCanceledError)
+                {
+                    error = QNetworkReply::TimeoutError;
+                    if (message.isEmpty())
+                        message = "Nothing arrived for %1 seconds, so Kaon stopped the download"_L1.arg(
+                            QString::number(m_manager->transferTimeout() / 1000));
+                }
                 if (message.isEmpty())
                 {
                     message = reply->error() != QNetworkReply::NoError ?
@@ -459,9 +469,7 @@ void DownloadManager::downloadNextInQueue()
                 if (download.notifyOnFailure)
                     emit downloadFailed(download.prettyName, message);
                 if (download.failureCallback)
-                    download.failureCallback(reply->error() != QNetworkReply::NoError ? reply->error() :
-                                                                                        QNetworkReply::ContentAccessDenied,
-                                             message);
+                    download.failureCallback(error, message);
             }
             else if (part)
             {

@@ -2,6 +2,7 @@
 
 #include <QDir>
 #include <QFileInfo>
+#include <QJSEngine>
 #include <QLoggingCategory>
 #include <QStandardPaths>
 #include <QTimer>
@@ -106,6 +107,8 @@ Wine *Wine::instance()
 
 Wine *Wine::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

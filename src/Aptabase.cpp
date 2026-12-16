@@ -2,6 +2,7 @@
 
 #include <QCoreApplication>
 #include <QEventLoop>
+#include <QJSEngine>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonValue>
@@ -39,6 +40,8 @@ Aptabase *Aptabase::instance()
 
 Aptabase *Aptabase::create(QQmlEngine *qmlEngine, QJSEngine *jsEngine)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 

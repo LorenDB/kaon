@@ -29,7 +29,12 @@ class GameStatus : public QObject
 
 public:
     static GameStatus *instance();
-    static GameStatus *create(QQmlEngine *, QJSEngine *) { return instance(); }
+    static GameStatus *create(QQmlEngine *, QJSEngine *)
+    {
+        // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+        QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
+        return instance();
+    }
 
     void watch(Mod *mod);
 

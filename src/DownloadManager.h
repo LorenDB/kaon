@@ -34,7 +34,12 @@ class DownloadManager : public QObject
 
 public:
     static DownloadManager *instance();
-    static DownloadManager *create(QQmlEngine *qml, QJSEngine *js) { return instance(); }
+    static DownloadManager *create(QQmlEngine *, QJSEngine *)
+    {
+        // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+        QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
+        return instance();
+    }
 
     // Keeps the whole answer in memory, for small things like cover art and lists. Returns the download's id for cancel().
     // A cancelled download calls failureCallback with QNetworkReply::OperationCanceledError.

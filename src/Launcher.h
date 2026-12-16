@@ -43,7 +43,12 @@ public:
     Q_ENUM(Phase)
 
     static Launcher *instance();
-    static Launcher *create(QQmlEngine *, QJSEngine *) { return instance(); }
+    static Launcher *create(QQmlEngine *, QJSEngine *)
+    {
+        // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+        QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
+        return instance();
+    }
 
     Game *game() const { return m_game; }
     Mod *mod() const { return m_mod; }

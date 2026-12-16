@@ -4,6 +4,7 @@
 #include <QDateTime>
 #include <QFile>
 #include <QFileInfo>
+#include <QJSEngine>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QLocale>
@@ -34,19 +35,36 @@ namespace
         return token;
     }
 
+    // The token sits in Kaon's settings file. Other local users must not be able to read it. QSaveFile keeps an existing
+    // file's mode when QSettings rewrites it, so this only has to happen once.
+    void restrictSettingsFile(QSettings &settings)
+    {
+        settings.sync();
+        const auto path = settings.fileName();
+        const auto shared = QFileDevice::ReadGroup | QFileDevice::WriteGroup | QFileDevice::ExeGroup |
+                            QFileDevice::ReadOther | QFileDevice::WriteOther | QFileDevice::ExeOther;
+        if (QFileInfo::exists(path) && (QFile::permissions(path) & shared) &&
+            !QFile::setPermissions(path, QFileDevice::ReadOwner | QFileDevice::WriteOwner))
+            qCWarning(GitHubLog) << "Couldn't make" << path << "private to you";
+    }
+
     qint64 resetEpoch(QNetworkReply *reply)
     {
         const auto now = QDateTime::currentSecsSinceEpoch();
         bool ok = false;
-        if (const auto reset = reply->rawHeader("X-RateLimit-Reset"_ba).toLongLong(&ok); ok && reset > now)
-            return reset;
-
+        // GitHub's order: Retry-After first. A secondary limit sends it next to the primary window's reset time, which
+        // can be most of an hour away.
         const auto retry = reply->rawHeader("Retry-After"_ba);
         if (const auto secs = retry.toLongLong(&ok); ok && secs > 0)
             return now + secs;
         if (const auto when = QDateTime::fromString(QString::fromLatin1(retry), Qt::RFC2822Date);
             when.isValid() && when.toSecsSinceEpoch() > now)
             return when.toSecsSinceEpoch();
+
+        // The reset time only counts when the primary budget is spent
+        if (const auto remaining = reply->rawHeader("X-RateLimit-Remaining"_ba).toLongLong(&ok); ok && remaining == 0)
+            if (const auto reset = reply->rawHeader("X-RateLimit-Reset"_ba).toLongLong(&ok); ok && reset > now)
+                return reset;
         // No clock in the answer. A minute is long enough that a burst of retries won't extend an abuse block.
         return now + 60;
     }
@@ -58,6 +76,8 @@ GitHub::GitHub(QObject *parent)
     QSettings settings;
     settings.beginGroup("github"_L1);
     m_token = normalizedToken(settings.value("token"_L1).toString());
+    if (!m_token.isEmpty())
+        restrictSettingsFile(settings);
     if (!m_token.isEmpty() && !tokenUsable())
         qCWarning(GitHubLog) << "The GitHub token in Settings can't be sent, so Kaon is asking as a guest.";
 }
@@ -70,6 +90,8 @@ GitHub *GitHub::instance()
 
 GitHub *GitHub::create(QQmlEngine *, QJSEngine *)
 {
+    // The engine would delete a singleton it owns when main() returns, while queued work may still use it
+    QJSEngine::setObjectOwnership(instance(), QJSEngine::CppOwnership);
     return instance();
 }
 
@@ -98,7 +120,10 @@ void GitHub::setToken(const QString &token)
     if (m_token.isEmpty())
         settings.remove("token"_L1);
     else
+    {
         settings.setValue("token"_L1, m_token);
+        restrictSettingsFile(settings);
+    }
     if (!m_token.isEmpty() && !tokenUsable())
         qCWarning(GitHubLog) << "The GitHub token in Settings can't be sent, so Kaon is asking as a guest.";
 
