@@ -72,7 +72,8 @@ Item {
 
         SequentialAnimation on opacity {
             loops: Animation.Infinite
-            running: led.blinking
+            // Nothing to see on a page that is hidden, so no reason to keep the scene graph busy
+            running: led.blinking && led.visible
 
             onStopped: dot.opacity = 1
 

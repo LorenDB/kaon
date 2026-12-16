@@ -12,6 +12,18 @@ import dev.lorendb.kaon
 Flickable {
     id: view
 
+    // Ids of folded sections. A section missing from the list stays open, so a new one starts open.
+    readonly property var folded: {
+        if (saved.foldedJson !== "") {
+            try {
+                const parsed = JSON.parse(saved.foldedJson);
+                if (Array.isArray(parsed))
+                    return parsed;
+            } catch (e) {}
+        }
+        // Saved before the JSON key existed, or the default
+        return saved.foldedSections;
+    }
     // settingsGroup of the mod whose line is open, or empty
     property string openMod: ""
     property int popupEpoch: 0
@@ -109,19 +121,45 @@ Flickable {
     }
 
     function setFolded(id, fold) {
-        let folded = saved.foldedSections.slice();
-        const i = folded.indexOf(id);
+        let list = folded.slice();
+        const i = list.indexOf(id);
         if (fold && i < 0)
-            folded.push(id);
+            list.push(id);
         else if (!fold && i >= 0)
-            folded.splice(i, 1);
+            list.splice(i, 1);
         else
             return;
-        saved.foldedSections = folded;
+        saved.foldedJson = JSON.stringify(list);
+    }
+
+    // sections is built again when the library or the switch above changes. The sections follow it by id, moving and
+    // adding, so one that stays is never rebuilt.
+    function syncSections() {
+        const keys = sections.map(section => section.id);
+        for (let i = sectionRows.count - 1; i >= 0; --i)
+            if (keys.indexOf(sectionRows.get(i).key) < 0)
+                sectionRows.remove(i);
+        for (let i = 0; i < keys.length; ++i) {
+            if (i < sectionRows.count && sectionRows.get(i).key === keys[i])
+                continue;
+            let from = -1;
+            for (let j = i + 1; j < sectionRows.count; ++j) {
+                if (sectionRows.get(j).key === keys[i]) {
+                    from = j;
+                    break;
+                }
+            }
+            if (from >= 0)
+                sectionRows.move(from, i, 1);
+            else
+                sectionRows.insert(i, {
+                                       "key": keys[i]
+                                   });
+        }
     }
 
     function toggleSection(id) {
-        setFolded(id, saved.foldedSections.indexOf(id) < 0);
+        setFolded(id, folded.indexOf(id) < 0);
     }
 
     // A mouse scrolls with its wheel. Dragging is left for selecting text.
@@ -134,21 +172,29 @@ Flickable {
     }
 
     Component.onCompleted: {
+        syncSections();
         if (saved.foldMigrated)
             return;
         saved.foldMigrated = true;
         if (saved.supportOpen)
             view.setFolded("prerequisites", false);
     }
+    onSectionsChanged: syncSections()
     onShownChanged: if (!shown)
                         popupEpoch += 1
+
+    ListModel {
+        id: sectionRows
+    }
 
     Settings {
         id: saved
 
         property bool foldMigrated: false
-
-        // Ids of folded sections. A section missing from the list stays open, so a new one starts open.
+        // view.folded as JSON. A list property writes an empty list as @Invalid(), which reads back as the default, so
+        // opening every section came undone at the next start.
+        property string foldedJson: ""
+        // The list before foldedJson. Still read while that is unset, so folds saved here carry over.
         property var foldedSections: ["prerequisites"]
         property bool hideUnowned: false
         // The old Prerequisites fold. Read once so a section someone had opened stays open.
@@ -204,6 +250,7 @@ Flickable {
                 ToggleSwitch {
                     id: hideSwitch
 
+                    accessibleName: "Hide mods for games I don't own"
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     checked: saved.hideUnowned
@@ -214,16 +261,32 @@ Flickable {
         }
 
         Repeater {
-            model: view.sections
+            model: sectionRows
 
             Column {
                 id: section
 
-                required property var modelData
-                readonly property bool open: saved.foldedSections.indexOf(modelData.id) < 0
+                // The groups on screen. They are only replaced when their mods change, so a rescan that finds the same
+                // mods keeps every line, the focus on it, and its open version menu.
+                property var groups: []
+                readonly property string groupsKey: modelData.groups.map(group => (group.title ?? "") + ":" + group.mods.map(
+                                                        mod => mod.settingsGroup).join(",")).join("|")
+                required property string key
+                // How many mods the section holds, across its engine groups
+                readonly property int modCount: modelData.groups.reduce((n, group) => n + group.mods.length, 0)
+                // This section from view.sections. One on its way out gets an empty stand-in.
+                readonly property var modelData: view.sections.find(s => s.id === key) ?? ({
+                                                                                               "id": key,
+                                                                                               "title": "",
+                                                                                               "groups": []
+                                                                                           })
+                readonly property bool open: view.folded.indexOf(key) < 0
 
                 spacing: 8
                 width: col.width
+
+                Component.onCompleted: groups = modelData.groups
+                onGroupsKeyChanged: groups = modelData.groups
 
                 Item {
                     id: heading
@@ -263,7 +326,7 @@ Flickable {
                         color: Theme.glassFaint
                         font.pixelSize: 12
                         font.weight: Font.Bold
-                        text: section.modelData.title + (section.open ? "" : "  " + view.modCount(section.modelData))
+                        text: section.modelData.title + (section.open ? "" : "  " + section.modCount)
                         x: 22
                     }
 
@@ -298,7 +361,7 @@ Flickable {
                         width: parent.width
 
                         Repeater {
-                            model: section.open ? section.modelData.groups : []
+                            model: section.open ? section.groups : []
 
                             Column {
                                 id: group

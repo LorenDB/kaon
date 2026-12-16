@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 
 import dev.lorendb.kaon
 
@@ -6,6 +7,8 @@ import dev.lorendb.kaon
 Item {
     id: b
 
+    // What a screen reader calls the button: its text, or the tooltip of a button that only shows an icon
+    property string accessibleName: text !== "" ? text : ToolTip.text
     // Destructive confirm: red fill, light text. Takes priority over solid's white pill.
     property bool danger: false
     readonly property bool hovered: mouse.containsMouse
@@ -19,6 +22,9 @@ Item {
 
     signal clicked
 
+    Accessible.description: text !== "" && ToolTip.text !== text ? ToolTip.text : ""
+    Accessible.name: accessibleName
+    Accessible.role: Accessible.Button
     activeFocusOnTab: true
     implicitHeight: small ? 32 : 40
     implicitWidth: (text === "" ? 0 : label.implicitWidth) + (icon !== "" ? 22 : 0) + (text === "" ? 0 : (icon !== "" ? 8 :
@@ -39,6 +45,8 @@ Item {
         }
     }
 
+    Accessible.onPressAction: if (b.enabled)
+                                  b.clicked()
     Keys.onEnterPressed: b.clicked()
     Keys.onReturnPressed: b.clicked()
     Keys.onSpacePressed: b.clicked()
@@ -144,6 +152,7 @@ Item {
         VText {
             id: label
 
+            Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
             color: b.danger ? Theme.glassText : b.solid ? (!b.shellStyle ? Theme.glass : Theme.shell) : b.quiet &&
                                                           !mouse.containsMouse ? (!b.shellStyle ? Theme.glassMuted :

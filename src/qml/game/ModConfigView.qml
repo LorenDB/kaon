@@ -165,6 +165,7 @@ Item {
                         ToggleSwitch {
                             id: toggle
 
+                            accessibleName: row.label
                             anchors.right: parent.right
                             anchors.verticalCenter: words.verticalCenter
                             checked: row.value === "true"

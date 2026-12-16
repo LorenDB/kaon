@@ -7,6 +7,8 @@ import dev.lorendb.kaon
 Column {
     id: grab
 
+    // What a screen reader calls the field. The combination it holds is read as its description.
+    property string accessibleName: "Hotkey"
     // F1–F12 with every modifier chord. The shortcut map receives function keys even when the field is handed a code
     // it does not know.
     readonly property var fKeys: {
@@ -236,10 +238,14 @@ Column {
             grab.cancelCapture();
         }
 
+        Accessible.description: grab.showText()
+        Accessible.name: grab.accessibleName
+        Accessible.role: Accessible.Button
         activeFocusOnTab: true
         height: 38
         width: parent.width
 
+        Accessible.onPressAction: grab.listening ? grab.cancelCapture() : grab.begin()
         Keys.onPressed: event => {
             if (!grab.listening) {
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
@@ -302,7 +308,9 @@ Column {
             visible: box.activeFocus && !grab.listening
         }
 
+        // Read out as the field's description
         VText {
+            Accessible.ignored: true
             anchors.left: parent.left
             anchors.leftMargin: 14
             anchors.right: clearButton.left
@@ -319,6 +327,8 @@ Column {
         Item {
             id: clearButton
 
+            Accessible.name: "Clear " + grab.accessibleName.toLowerCase()
+            Accessible.role: Accessible.Button
             activeFocusOnTab: visible
             anchors.right: parent.right
             anchors.rightMargin: 4
@@ -327,6 +337,7 @@ Column {
             visible: !grab.listening && grab.tokens().length > 0
             width: visible ? clearText.implicitWidth + 16 : 0
 
+            Accessible.onPressAction: grab.edited("")
             Keys.onEnterPressed: grab.edited("")
             Keys.onReturnPressed: grab.edited("")
             Keys.onSpacePressed: grab.edited("")
@@ -352,6 +363,7 @@ Column {
             VText {
                 id: clearText
 
+                Accessible.ignored: true
                 anchors.centerIn: parent
                 color: clearMouse.containsMouse || clearButton.activeFocus ? Theme.glassText : Theme.glassMuted
                 font.pixelSize: 13

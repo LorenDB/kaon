@@ -27,11 +27,55 @@ Column {
         toolsOpenByGame = next;
     }
 
+    // tools is a new list on every status change. The rows follow it by mod, moving and adding, so a row whose tool
+    // stays is never rebuilt: its switch keeps keyboard focus, and its DLL menu stays open.
+    function syncRows() {
+        const mods = tools.map(tool => tool.mod);
+        for (let i = toolRows.count - 1; i >= 0; --i)
+            if (mods.indexOf(toolRows.get(i).mod) < 0)
+                toolRows.remove(i);
+        for (let i = 0; i < mods.length; ++i) {
+            if (i < toolRows.count && toolRows.get(i).mod === mods[i])
+                continue;
+            let from = -1;
+            for (let j = i + 1; j < toolRows.count; ++j) {
+                if (toolRows.get(j).mod === mods[i]) {
+                    from = j;
+                    break;
+                }
+            }
+            if (from >= 0)
+                toolRows.move(from, i, 1);
+            else
+                toolRows.insert(i, {
+                                    "mod": mods[i]
+                                });
+        }
+    }
+
+    // The switch stays as it is until the removal is confirmed. Turning a tool on does not ask.
+    function toggle(tool) {
+        const mod = tool.mod;
+        if (!tool.on) {
+            GameStatus.toggleTool(game, mod);
+            return;
+        }
+        // game is read when the answer comes: a rescan may have replaced the object by then
+        Nav.confirm("Turn off " + mod.name + "?", "Turning it off removes " + mod.name + " from this game.", "Turn off",
+                    () => GameStatus.toggleTool(panel.game, mod), true);
+    }
+
     spacing: 4
     visible: tools.length > 0
     width: parent ? parent.width : 0
 
+    Component.onCompleted: syncRows()
     onGameKeyChanged: toolsOpen = gameKey !== "" && toolsOpenByGame[gameKey] === true
+    onToolsChanged: syncRows()
+
+    ListModel {
+        id: toolRows
+    }
 
     Item {
         id: heading
@@ -146,14 +190,28 @@ Column {
             width: parent.width
 
             Repeater {
-                model: panel.tools
+                model: toolRows
 
                 Item {
                     id: row
 
-                    required property var modelData
+                    // Plain strings, so the DLL menu is only rebuilt when the names or the choice change
+                    readonly property string dllChoice: modelData.dllChoice
+                    readonly property string dllChoices: modelData.dllChoices.join("\n")
+                    required property Mod mod
+                    // This tool's row from GameStatus.tools(). A row on its way out gets a quiet stand-in.
+                    readonly property var modelData: panel.tools.find(tool => tool.mod === mod) ?? ({
+                                                                                                        "mod": mod,
+                                                                                                        "on": false,
+                                                                                                        "working": false,
+                                                                                                        "enabled": false,
+                                                                                                        "detail": "",
+                                                                                                        "update": null,
+                                                                                                        "dllChoices": [],
+                                                                                                        "dllChoice": ""
+                                                                                                    })
                     // What the tool is doing here when there is something to say, and otherwise what it is for
-                    readonly property string note: modelData.detail !== "" ? modelData.detail : modelData.mod.description
+                    readonly property string note: modelData.detail !== "" ? modelData.detail : mod.description
 
                     height: Math.max(labels.height, toggle.height) + 8
                     width: toolsCol.width
@@ -226,16 +284,18 @@ Column {
                         text: row.modelData.dllChoice
                         visible: row.modelData.dllChoices.length > 1
 
-                        onClicked: dllMenu.open()
+                        onClicked: dllMenu.opened ? dllMenu.close() : dllMenu.open()
 
                         GlassMenu {
                             id: dllMenu
 
-                            actions: row.modelData.dllChoices.map(name => ({
-                                                                            "icon": name === row.modelData.dllChoice ? "check" : "",
-                                                                            "text": name,
-                                                                            "run": () => row.modelData.mod.setProxyDllChoice(panel.game, name)
-                                                                        }))
+                            // Built from the strings above, not from modelData, so a status change elsewhere leaves an
+                            // open menu and its focused entry alone
+                            actions: row.dllChoices.split("\n").map(name => ({
+                                                                              "icon": name === row.dllChoice ? "check" : "",
+                                                                              "text": name,
+                                                                              "run": () => row.mod.setProxyDllChoice(panel.game, name)
+                                                                          }))
                             width: 180
                             x: dllButton.width - width
                             y: dllButton.height + 4
@@ -264,21 +324,13 @@ Column {
                     ToggleSwitch {
                         id: toggle
 
+                        accessibleName: row.modelData.mod.name
                         anchors.right: parent.right
                         anchors.verticalCenter: parent.verticalCenter
                         checked: row.modelData.on
                         enabled: row.modelData.enabled
 
-                        // The switch stays as it is until the removal is confirmed. Turning a tool on does not ask.
-                        onToggled: {
-                            const mod = row.modelData.mod;
-                            if (!row.modelData.on) {
-                                GameStatus.toggleTool(panel.game, mod);
-                                return;
-                            }
-                            Nav.confirm("Turn off " + mod.name + "?", "Turning it off removes " + mod.name + " from this game.", "Turn off",
-                                        () => GameStatus.toggleTool(panel.game, mod), true);
-                        }
+                        onToggled: panel.toggle(row.modelData)
                     }
                 }
             }

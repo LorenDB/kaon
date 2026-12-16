@@ -17,7 +17,17 @@ ApplicationWindow {
                                         !staticVrInstalled
 
     readonly property bool downloading: DownloadManager.downloading && !DownloadManager.background
-    readonly property bool editingText: activeFocusItem instanceof TextInput || activeFocusItem instanceof TextEdit
+    // A read-only field, like the launch options, has no use for the arrow and paging keys
+    readonly property bool editingText: {
+        const item = activeFocusItem;
+        if (item instanceof TextInput)
+            return !(item as TextInput).readOnly;
+        if (item instanceof TextEdit)
+            return !(item as TextEdit).readOnly;
+        return false;
+    }
+    // Shown over the download line, which would otherwise hide it until it timed out
+    readonly property bool failing: Nav.notice !== "" && Nav.noticeKind === "fail"
     readonly property Game game: Nav.game
     property int gameCount: 0
     readonly property string group: inGame ? GameStatus.group(game, GameStatus.revision) : ""
@@ -44,6 +54,8 @@ ApplicationWindow {
     // afterwards, and the game itself can still be started flat.
     readonly property bool staticVrInstalled: inGame && flatLaunchBlocked(game, GameStatus.revision)
     readonly property string statusText: {
+        if (failing)
+            return Nav.notice;
         if (downloading)
             return (DownloadManager.unpacking ? "Unpacking " : "Downloading ") + DownloadManager.currentDownloadName;
         if (Nav.notice !== "")
@@ -500,6 +512,8 @@ ApplicationWindow {
                 Row {
                     id: tabRow
 
+                    Accessible.name: "Pages"
+                    Accessible.role: Accessible.PageTabList
                     height: parent.height
                     spacing: 4
 
@@ -538,11 +552,16 @@ ApplicationWindow {
                                                                                             === "settings")
                             required property var modelData
 
+                            Accessible.checkable: true
+                            Accessible.checked: active
+                            Accessible.name: modelData.label
+                            Accessible.role: Accessible.PageTab
                             activeFocusOnTab: true
                             anchors.verticalCenter: parent.verticalCenter
                             height: 32
                             width: tabText.implicitWidth + 28
 
+                            Accessible.onPressAction: Nav.view = modelData.id
                             Keys.onEnterPressed: Nav.view = modelData.id
                             Keys.onReturnPressed: Nav.view = modelData.id
                             Keys.onSpacePressed: Nav.view = modelData.id
@@ -572,6 +591,7 @@ ApplicationWindow {
                             VText {
                                 id: tabText
 
+                                Accessible.ignored: true
                                 anchors.centerIn: parent
                                 color: tab.active ? Theme.shell : Theme.ink
                                 font.pixelSize: 13
@@ -678,10 +698,18 @@ ApplicationWindow {
                 }
 
                 function clearSearch() {
+                    searchDelay.stop();
                     GamesFilterModel.search = "";
                     applySearch();
                 }
 
+                function commitSearch() {
+                    searchDelay.stop();
+                    GamesFilterModel.search = text;
+                }
+
+                Accessible.name: "Search games"
+                Accessible.searchEdit: true
                 activeFocusOnTab: true
                 anchors.bottom: parent.bottom
                 anchors.left: parent.left
@@ -704,18 +732,32 @@ ApplicationWindow {
                     clearSearch();
                     focus = false;
                 }
+                // Enter doesn't wait for the pause
+                onAccepted: commitSearch()
                 // textEdited is only user input. Hiding this field must not write an empty string back over the search.
-                onTextEdited: GamesFilterModel.search = text
+                // Each search regroups the whole library, so it waits for a pause in the typing.
+                onTextEdited: searchDelay.restart()
+
+                Timer {
+                    id: searchDelay
+
+                    interval: 150
+
+                    onTriggered: search.commitSearch()
+                }
 
                 Connections {
+                    // Typing that hasn't been searched for yet wins over the old search
                     function onSearchChanged() {
-                        search.applySearch();
+                        if (!searchDelay.running)
+                            search.applySearch();
                     }
 
                     target: GamesFilterModel
                 }
 
                 VText {
+                    Accessible.ignored: true
                     anchors.verticalCenter: parent.verticalCenter
                     color: Theme.inkMuted
                     font.pixelSize: 13
@@ -728,6 +770,8 @@ ApplicationWindow {
             Item {
                 id: clearButton
 
+                Accessible.name: "Clear the search"
+                Accessible.role: Accessible.Button
                 activeFocusOnTab: visible
                 anchors.right: parent.right
                 anchors.rightMargin: 6
@@ -736,6 +780,7 @@ ApplicationWindow {
                 visible: search.text !== ""
                 width: 24
 
+                Accessible.onPressAction: search.clearSearch()
                 Keys.onEnterPressed: search.clearSearch()
                 Keys.onReturnPressed: search.clearSearch()
                 Keys.onSpacePressed: search.clearSearch()
@@ -900,10 +945,13 @@ ApplicationWindow {
 
             Led {
                 anchors.verticalCenter: parent.verticalCenter
-                blinking: root.downloading || (Nav.notice === "" && (Launcher.phase === Launcher.Countdown || Launcher.phase
-                                                                     === Launcher.WaitingForGame) && Launcher.game !== null
-                                               && Launcher.game !== root.game)
+                blinking: !root.failing && (root.downloading || (Nav.notice === "" && (Launcher.phase === Launcher.Countdown
+                                                                                       || Launcher.phase
+                                                                                       === Launcher.WaitingForGame)
+                                                                 && Launcher.game !== null && Launcher.game !== root.game))
                 color: {
+                    if (root.failing)
+                        return Theme.ledRed;
                     if (root.downloading)
                         return Theme.ledGreen;
                     if (Nav.notice !== "") {
@@ -944,7 +992,8 @@ ApplicationWindow {
                 font.pixelSize: 13
                 font.weight: Font.Bold
                 text: Math.round(DownloadManager.progress * 100) + "%"
-                visible: root.downloading && !DownloadManager.unpacking && DownloadManager.progress >= 0
+                // Belongs to the download's name, which a failure notice is showing in place of
+                visible: root.downloading && !root.failing && !DownloadManager.unpacking && DownloadManager.progress >= 0
             }
 
             // One download is stopped right here. Several get a list, so the right one is stopped.
@@ -961,7 +1010,9 @@ ApplicationWindow {
                 visible: root.downloading && DownloadManager.queue.length > 0
 
                 onClicked: {
-                    if (DownloadManager.queue.length > 1)
+                    if (downloadQueue.opened)
+                        downloadQueue.close();
+                    else if (DownloadManager.queue.length > 1)
                         downloadQueue.open();
                     else
                         DownloadManager.cancel(DownloadManager.queue[0].id);
@@ -1124,14 +1175,14 @@ ApplicationWindow {
         }
         icon: {
             if (Nav.view === "addGame")
-                return Nav.editingGame ? "check" : "plus";
+                return Nav.editingId !== "" ? "check" : "plus";
             if (!root.inGame)
                 return "headset";
             if (root.group !== "setup")
                 return "play";
             // The button does whatever the first open step needs, and shows which kind of thing that is
             const action = canSetUp || root.openStep === undefined ? "" : root.openStep.action;
-            if (action === "editGame")
+            if (action === "editGame" || action === "setDllOverrides")
                 return "sliders";
             return action === "launchOnce" ? "play" : action === "steamSettings" ? "external" : action
                                                                                    === "installCustomUevr" ? "plus" : action
@@ -1143,7 +1194,7 @@ ApplicationWindow {
         }
         label: {
             if (Nav.view === "addGame")
-                return Nav.editingGame ? "Save" : "Add game";
+                return Nav.editingId !== "" ? "Save" : "Add game";
             if (!root.inGame)
                 return "Start SteamVR";
             if (root.launching) {

@@ -9,8 +9,9 @@ import dev.lorendb.kaon
 Item {
     id: lens
 
-    readonly property string artSource: lens.game ? (lens.game.heroImage !== "" ? lens.game.heroImage : lens.game.cardImage) :
-                                                    ""
+    // Only while the view is up. It stays loaded behind the game page, and the images would be decoded there for nothing.
+    readonly property string artSource: lens.visible && lens.game ? (lens.game.heroImage !== "" ? lens.game.heroImage : lens.game.cardImage) :
+                                                                    ""
     readonly property real d: Math.min(height * 0.62, width * 0.36, Math.max(80, height - infoCol.height
                                                                              - Theme.notchClearance - 42))
     readonly property real eyeTop: Math.max(14, (height - infoCol.height - Theme.notchClearance - d - 20) / 2)
@@ -264,7 +265,12 @@ Item {
                 contentScale: 1.22
                 radius: lens.d / 2
                 source: lens.artSource
-                sourceSize.width: 1600
+                // Decoded at the size it is drawn, in device pixels and steps of 128 so small layout changes don't decode
+                // it again. A hero fills the circle by its height, and more than Steam's 620 would enlarge it in memory.
+                sourceSize: {
+                    const side = Math.min(620, Math.ceil(width * contentScale * Screen.devicePixelRatio / 128) * 128);
+                    return Qt.size(side, side);
+                }
             }
 
             // Convex optical shading, faint Fresnel rings, and moving glass specular reflection (echoing kaon.svg).

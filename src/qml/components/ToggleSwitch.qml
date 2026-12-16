@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls.Basic
 
 import dev.lorendb.kaon
 
@@ -6,16 +7,27 @@ import dev.lorendb.kaon
 Item {
     id: sw
 
+    // What a screen reader calls the switch. It has no text of its own, so this falls back to a tooltip.
+    property string accessibleName: ToolTip.text
     property bool checked
     property bool shellStyle: false
 
     signal toggled
 
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.name: accessibleName
+    // A check box to assistive tech, which every screen reader and supported Qt version knows
+    Accessible.role: Accessible.CheckBox
     activeFocusOnTab: enabled
     implicitHeight: 24
     implicitWidth: 42
     opacity: enabled ? 1 : 0.45
 
+    Accessible.onPressAction: if (sw.enabled)
+                                  sw.toggled()
+    Accessible.onToggleAction: if (sw.enabled)
+                                   sw.toggled()
     Keys.onEnterPressed: if (sw.enabled)
                              sw.toggled()
     Keys.onReturnPressed: if (sw.enabled)

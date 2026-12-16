@@ -52,6 +52,7 @@ Column {
         ToggleSwitch {
             id: autoSwitch
 
+            accessibleName: "Auto"
             anchors.verticalCenter: parent.verticalCenter
             checked: field.isAuto
 

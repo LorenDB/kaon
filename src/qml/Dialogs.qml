@@ -9,6 +9,10 @@ import dev.lorendb.kaon
 Item {
     id: root
 
+    // Questions that came in while another was on screen, oldest first: { title, text, actionLabel, onConfirm, danger,
+    // onCancel }. Replacing the open one would drop its answer, and could leave the focus on a button that now means
+    // something else.
+    property var queuedConfirms: []
     // Messages that came in while another was on screen, oldest first: { title, text, log }
     property var queuedMessages: []
     property bool toldRateLimit: false
@@ -16,6 +20,20 @@ Item {
 
     // Shows a failure. One that arrives while another is open waits its turn instead of replacing it, and the same
     // message twice in a row is shown once. log offers a button that opens the folder with Kaon's log.
+    function showConfirm(request) {
+        if (confirmDialog.visible) {
+            queuedConfirms = queuedConfirms.concat([request]);
+            return;
+        }
+        confirmDialog.title = request.title;
+        confirmDialog.text = request.text;
+        confirmDialog.actionLabel = request.actionLabel;
+        confirmDialog.onConfirm = request.onConfirm;
+        confirmDialog.onCancel = request.onCancel;
+        confirmDialog.danger = request.danger;
+        confirmDialog.open();
+    }
+
     function showMessage(title, text, log) {
         const message = {
             "title": title,
@@ -33,16 +51,17 @@ Item {
         messageDialog.open();
     }
 
-    function showRateLimit() {
-        if (toldRateLimit)
+    // Said once by itself. A check somebody asked for says it again, or the button would seem to do nothing.
+    function showRateLimit(again) {
+        if (toldRateLimit && again !== true)
             return;
         toldRateLimit = true;
         rateLimitDialog.text = GitHub.rateLimitDetail;
         rateLimitDialog.open();
     }
 
-    function showTokenRejected() {
-        if (toldTokenRejected)
+    function showTokenRejected(again) {
+        if (toldTokenRejected && again !== true)
             return;
         toldTokenRejected = true;
         tokenDialog.open();
@@ -108,17 +127,19 @@ Item {
             }
         ]
 
-        // Leave-settings stores where it was going on Nav. Clearing that on close covers Cancel and Escape.
-        // callLater runs after a Leave button's onClicked, which reads pendingView before this wipes it.
+        // Closing any way but the action button is a cancel: the Cancel button, Escape, or B
         onClosed: {
             const cancel = confirmDialog.onCancel;
             confirmDialog.onConfirm = null;
             confirmDialog.onCancel = null;
             if (cancel)
                 cancel();
-            Qt.callLater(() => {
-                Nav.pendingView = "";
-            });
+            // The next waiting question, once this one has finished closing
+            if (root.queuedConfirms.length === 0)
+                return;
+            const next = root.queuedConfirms[0];
+            root.queuedConfirms = root.queuedConfirms.slice(1);
+            Qt.callLater(() => root.showConfirm(next));
         }
     }
 
@@ -299,6 +320,10 @@ Item {
                 required property int index
                 required property string text
 
+                Accessible.checkable: true
+                Accessible.checked: exeDialog.choice === index
+                Accessible.name: text
+                Accessible.role: Accessible.RadioButton
                 activeFocusOnTab: true
                 border.color: exeDialog.choice === index ? Theme.glassMuted : Theme.glassLine
                 border.width: 1.5
@@ -307,6 +332,7 @@ Item {
                 radius: 12
                 width: parent.width
 
+                Accessible.onPressAction: exeDialog.choice = index
                 Keys.onEnterPressed: exeDialog.choice = index
                 Keys.onReturnPressed: exeDialog.choice = index
                 Keys.onSpacePressed: exeDialog.choice = index
@@ -505,18 +531,14 @@ Item {
 
     Connections {
         function onConfirmRequested(title, text, actionLabel, onConfirm, danger, onCancel) {
-            if (confirmDialog.onCancel) {
-                const prevCancel = confirmDialog.onCancel;
-                confirmDialog.onCancel = null;
-                prevCancel();
-            }
-            confirmDialog.title = title;
-            confirmDialog.text = text;
-            confirmDialog.actionLabel = actionLabel;
-            confirmDialog.onConfirm = onConfirm;
-            confirmDialog.onCancel = onCancel ?? null;
-            confirmDialog.danger = danger;
-            confirmDialog.open();
+            root.showConfirm({
+                                 "title": title,
+                                 "text": text,
+                                 "actionLabel": actionLabel,
+                                 "onConfirm": onConfirm,
+                                 "danger": danger,
+                                 "onCancel": onCancel ?? null
+                             });
         }
 
         function onInstallCustomUevrRequested() {
@@ -573,11 +595,12 @@ Item {
     }
 
     Connections {
+        // Only a check somebody asked for reports failing
         function onCheckFailed() {
             if (GitHub.rateLimited)
-                root.showRateLimit();
+                root.showRateLimit(true);
             else if (GitHub.tokenRejected)
-                root.showTokenRejected();
+                root.showTokenRejected(true);
             else
                 Nav.notify("Couldn't reach GitHub to check for a new version", "fail");
         }

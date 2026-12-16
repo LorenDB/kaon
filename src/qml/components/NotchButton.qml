@@ -21,6 +21,9 @@ Item {
 
     signal clicked
 
+    Accessible.description: phase === "waiting" ? seconds + " s" : phase === "starting" ? "Working" : ""
+    Accessible.name: label
+    Accessible.role: Accessible.Button
     activeFocusOnTab: true
     height: Theme.button
     width: Theme.button
@@ -31,6 +34,8 @@ Item {
         }
     }
 
+    Accessible.onPressAction: if (nb.enabled)
+                                  nb.clicked()
     Keys.onEnterPressed: nb.clicked()
     Keys.onReturnPressed: nb.clicked()
     Keys.onSpacePressed: nb.clicked()
@@ -192,6 +197,8 @@ Item {
         }
 
         Shape {
+            id: ring
+
             anchors.fill: parent
             preferredRendererType: Shape.CurveRenderer
 
@@ -201,6 +208,9 @@ Item {
                 loops: Animation.Infinite
                 running: nb.spinning
                 to: 360
+
+                // Stopping leaves the ring wherever it was. The countdown arc starts at the top.
+                onStopped: ring.rotation = 0
             }
 
             // Recessed ring channel.
@@ -246,6 +256,7 @@ Item {
         }
 
         VText {
+            Accessible.ignored: true
             anchors.centerIn: parent
             font.features: ({
                                 "tnum": 1
@@ -258,6 +269,7 @@ Item {
     }
 
     VText {
+        Accessible.ignored: true
         anchors.horizontalCenter: parent.horizontalCenter
         color: Theme.ink
         font.pixelSize: 11

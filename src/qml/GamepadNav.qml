@@ -13,6 +13,9 @@ Item {
     property Item searchField: null
 
     function activate() {
+        // A hotkey field that is recording would take the Return this posts as the combination
+        if (Nav.capturingKeys)
+            return;
         const modal = topModal();
         const item = focusedControl();
         if (modal && (!item || !isAncestor(modal.contentItem, item))) {
@@ -560,5 +563,19 @@ Item {
 
         enabled: pads.host && pads.host.active
         target: Gamepad
+    }
+
+    // Menus and dialogs hand over the arrow keys, since window shortcuts don't reach them
+    Connections {
+        function onFocusMoveRequested(dx, dy) {
+            // These are keyboard arrows. Left or Right that a text field didn't use was at its start or end, and stays
+            // in the field, as it does outside a popup.
+            const item = pads.host ? pads.host.activeFocusItem : null;
+            if (dx !== 0 && dy === 0 && item && pads.isText(item) && !item.readOnly)
+                return;
+            pads.move(dx, dy);
+        }
+
+        target: Nav
     }
 }

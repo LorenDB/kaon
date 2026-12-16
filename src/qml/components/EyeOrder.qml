@@ -1,3 +1,5 @@
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Controls.Basic
 
@@ -68,6 +70,14 @@ Column {
         eyes.write(next);
     }
 
+    function focusedPill() {
+        for (let i = 0; i < pills.count; ++i) {
+            if (pills.itemAt(i)?.activeFocus)
+                return i;
+        }
+        return -1;
+    }
+
     function ids() {
         const out = [];
         for (let i = 0; i < eyes.steps.length; ++i)
@@ -90,6 +100,8 @@ Column {
             return;
         const step = next.splice(from, 1)[0];
         next.splice(to, 0, step);
+        // The pill goes with its draw, focus and all
+        stepModel.move(from, to, 1);
         eyes.write(next);
     }
 
@@ -107,10 +119,37 @@ Column {
         if (index < 0 || index >= next.length)
             return;
         next.splice(index, 1);
+        const hadFocus = eyes.focusedPill() === index;
+        stepModel.remove(index);
+        // The focus moves to the draw that took its place, or the one before when it was the last
+        if (hadFocus) {
+            if (stepModel.count > 0)
+                pills.itemAt(Math.min(index, stepModel.count - 1))?.forceActiveFocus();
+            else
+                automaticButton.forceActiveFocus();
+        }
         eyes.write(next);
     }
 
+    // Brings the pills in line with value in place. A new list for the Repeater would replace every pill, and the
+    // keyboard or gamepad focus with it.
+    function syncSteps() {
+        const list = eyes.steps;
+        while (stepModel.count > list.length)
+            stepModel.remove(stepModel.count - 1);
+        for (let i = 0; i < list.length; ++i) {
+            if (i >= stepModel.count)
+                stepModel.append({
+                                     "step": list[i]
+                                 });
+            else if (stepModel.get(i).step !== list[i])
+                stepModel.setProperty(i, "step", list[i]);
+        }
+    }
+
     function write(next) {
+        // The pills were moved ahead of the value. If the value doesn't follow, they go back to match it.
+        Qt.callLater(eyes.syncSteps);
         if (next.length === 0) {
             eyes.editingCustom = false;
             if (eyes.folded !== "")
@@ -125,14 +164,22 @@ Column {
     spacing: 8
     width: parent.width
 
+    Component.onCompleted: syncSteps()
+    onStepsChanged: syncSteps()
     onValueChanged: if (folded === "" && !dragging)
                         editingCustom = false
+
+    ListModel {
+        id: stepModel
+    }
 
     Flow {
         spacing: 8
         width: parent.width
 
         VButton {
+            id: automaticButton
+
             height: 38
             small: true
             solid: eyes.automatic
@@ -195,20 +242,26 @@ Column {
             width: Math.max(eyes.steps.length * eyes.stride - 8, 0)
 
             Repeater {
-                model: eyes.steps
+                id: pills
+
+                model: stepModel
 
                 Item {
                     id: pill
 
                     required property int index
-                    required property string modelData
+                    required property string step
 
+                    Accessible.description: "Switches between left, right, and skip. Delete removes it."
+                    Accessible.name: "Draw " + (index + 1) + ": " + eyes.labelFor(step)
+                    Accessible.role: Accessible.Button
                     activeFocusOnTab: true
                     height: 38
                     width: eyes.pillWidth
                     x: index * eyes.stride
                     z: dragArea.drag.active ? 2 : 1
 
+                    Accessible.onPressAction: eyes.cycle(index)
                     Keys.onDeletePressed: eyes.removeAt(index)
                     Keys.onEnterPressed: eyes.cycle(index)
                     Keys.onReturnPressed: eyes.cycle(index)
@@ -233,7 +286,7 @@ Column {
                         elide: Text.ElideRight
                         font.pixelSize: 13
                         font.weight: Font.Bold
-                        text: eyes.labelFor(pill.modelData)
+                        text: eyes.labelFor(pill.step)
                     }
 
                     MouseArea {
@@ -253,15 +306,15 @@ Column {
 
                         onCanceled: {
                             eyes.dragIndex = -1;
-                            pill.x = Qt.binding(() => index * eyes.stride);
+                            pill.x = Qt.binding(() => pill.index * eyes.stride);
                         }
                         onPressed: {
                             origin = pill.x;
-                            eyes.dragIndex = index;
+                            eyes.dragIndex = pill.index;
                             pill.forceActiveFocus();
                         }
                         onReleased: {
-                            const from = index;
+                            const from = pill.index;
                             const delta = Math.abs(pill.x - origin);
                             const to = Math.max(0, Math.min(eyes.steps.length - 1, Math.round(pill.x / eyes.stride)));
                             eyes.dragIndex = -1;
@@ -269,14 +322,16 @@ Column {
                                 eyes.cycle(from);
                             else if (to !== from)
                                 eyes.move(from, to);
-                            else
-                                pill.x = Qt.binding(() => index * eyes.stride);
+                            // Dragging set x outright. The pill stays, so its place has to follow its index again.
+                            pill.x = Qt.binding(() => pill.index * eyes.stride);
                         }
                     }
 
                     MouseArea {
                         id: removeMouse
 
+                        Accessible.name: "Remove draw " + (pill.index + 1)
+                        Accessible.role: Accessible.Button
                         ToolTip.delay: 500
                         ToolTip.text: "Remove this draw"
                         ToolTip.visible: containsMouse
@@ -288,7 +343,8 @@ Column {
                         preventStealing: true
                         width: 32
 
-                        onClicked: eyes.removeAt(index)
+                        Accessible.onPressAction: eyes.removeAt(pill.index)
+                        onClicked: eyes.removeAt(pill.index)
 
                         Icon {
                             anchors.centerIn: parent

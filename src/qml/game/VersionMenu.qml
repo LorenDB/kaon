@@ -8,26 +8,65 @@ import dev.lorendb.kaon
 Item {
     id: picker
 
+    // Whether the mod is being installed in any game. Kept up to date from busyChanged rather than by asking every game
+    // on every status change.
+    property bool busyAnywhere: false
     readonly property ModRelease current: mod.currentRelease
-    // When the mod is installed in this game, its version can't change until it's uninstalled
+    // The current release is on its way down. An install may be waiting for it, and would be dropped by a switch.
+    readonly property bool downloading: mod.type === Mod.Installable && GameStatus.isDownloading(mod, current,
+                                                                                                 GameStatus.revision)
     property Game game: null
-    readonly property bool locked: game !== null && mod.type === Mod.Installable && GameStatus.isInstalled(mod, game,
-                                                                                                           GameStatus.revision)
+    // When the mod is installed in this game, its version can't change until it's uninstalled
+    readonly property bool installed: game !== null && mod.type === Mod.Installable && GameStatus.isInstalled(mod, game,
+                                                                                                              GameStatus.revision)
+    // The menu stays shut only while the mod is installed in this game
+    readonly property bool locked: installed
     required property Mod mod
     property int popupEpoch: 0
     // Long lists get a search field so a version can be found without scrolling through all of them.
     // totalCount notifies; a rowCount() call in a binding would run once and go stale.
     readonly property bool showSearch: releases.totalCount > 6
-    readonly property ModRelease shown: locked ? GameStatus.installedRelease(mod, game, GameStatus.revision) ?? current :
-                                                 current
+    readonly property ModRelease shown: installed ? GameStatus.installedRelease(mod, game, GameStatus.revision) ?? current :
+                                                    current
+
+
+    // The version applies to every game, and an install in flight or waiting for its download uses the current one. A
+    // switch then would put in the wrong version, record the wrong one, or drop the install. Other versions can still be
+    // fetched or deleted meanwhile.
+    readonly property bool switchLocked: downloading || (mod.type === Mod.Installable && busyAnywhere)
+
+    function choose(id) {
+        if (current && current.id === id)
+            return;
+        if (switchLocked) {
+            Nav.notify(downloading ? "The version can change once this download finishes" :
+                                     "The version can change once the install finishes", "warn");
+            return;
+        }
+        mod.setCurrentRelease(id);
+    }
 
     function confirmDelete(release) {
+        if (!release)
+            return;
         const mod = picker.mod;
+        // A fetch of the release list replaces these objects, maybe while the question is open, so only the id is kept
+        const id = release.id;
+        const title = mod.releaseTitle(release);
         pop.close();
-        Nav.confirm("Delete " + mod.releaseTitle(release) + "?", mod.userManaged
-                    ? "This removes Kaon's copy of this build. You can install it again from disk any time." :
-                      "This removes the downloaded files. You can download it again any time.", "Delete", ()
-                    => mod.deleteRelease(release), true);
+        const text = mod.userManaged
+              ? "This removes Kaon's copy of this build. You can install it again from disk any time." :
+                "This removes the downloaded files. You can download it again any time.";
+        Nav.confirm("Delete " + title + "?", text, "Delete", () => deleteNow(mod, id, title), true);
+    }
+
+    // The answer to confirmDelete(), with the release looked up again
+    function deleteNow(mod, id, title) {
+        const release = mod.releaseFromId(id);
+        if (release)
+            mod.deleteRelease(release);
+        else
+            Nav.notify(title + " is no longer in the list of versions, so nothing was deleted", "warn");
     }
 
     function hideNightlies() {
@@ -44,7 +83,22 @@ Item {
             selectFirstUnfiltered();
     }
 
+    function refreshBusy() {
+        let busy = false;
+        if (mod.type === Mod.Installable) {
+            for (const g of GamesFilterModel.library()) {
+                if (mod.isBusyForGame(g)) {
+                    busy = true;
+                    break;
+                }
+            }
+        }
+        busyAnywhere = busy;
+    }
+
     function selectFirstUnfiltered() {
+        if (switchLocked)
+            return;
         const prev = releases.filterText;
         if (prev !== "")
             releases.filterText = "";
@@ -54,6 +108,8 @@ Item {
             releases.filterText = prev;
     }
 
+    Accessible.name: picker.mod.name + " version, " + label.text
+    Accessible.role: Accessible.ComboBox
     ToolTip.delay: 500
     ToolTip.text: picker.locked ? "Uninstall it from this game to change the version" : label.truncated && picker.shown
                                   ? picker.mod.releaseTitle(picker.shown) : ""
@@ -63,6 +119,9 @@ Item {
     implicitWidth: Math.min(260, label.implicitWidth + 46)
     opacity: locked ? 0.6 : 1
 
+    Accessible.onPressAction: if (!picker.locked)
+                                  pop.open()
+    Component.onCompleted: refreshBusy()
     Keys.onEnterPressed: if (!picker.locked)
                              pop.open()
     Keys.onReturnPressed: if (!picker.locked)
@@ -71,12 +130,21 @@ Item {
                              pop.open()
     onLockedChanged: if (locked)
                          pop.close()
+    onModChanged: refreshBusy()
     onPopupEpochChanged: pop.close()
 
     ModReleaseFilter {
         id: releases
 
         mod: picker.mod
+    }
+
+    Connections {
+        function onBusyChanged() {
+            picker.refreshBusy();
+        }
+
+        target: picker.mod
     }
 
     Rectangle {
@@ -174,6 +242,16 @@ Item {
                 topPadding: 4
             }
 
+            // Window shortcuts don't reach an open popup, so the arrow keys move the focus ring from here
+            Keys.onPressed: event => {
+                const dx = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1 : 0;
+                const dy = event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0;
+                if (dx !== 0 || dy !== 0) {
+                    Nav.moveFocus(dx, dy);
+                    event.accepted = true;
+                }
+            }
+
             Column {
                 id: body
 
@@ -256,6 +334,8 @@ Item {
                     Item {
                         id: clearSearch
 
+                        Accessible.name: "Clear search"
+                        Accessible.role: Accessible.Button
                         activeFocusOnTab: visible
                         anchors.right: parent.right
                         anchors.rightMargin: 6
@@ -328,6 +408,9 @@ Item {
                     clip: true
                     height: Math.min(contentHeight, Math.max(92, sheet.cap - sheet.footRoom))
                     interactive: contentHeight > height
+                    // The sheet's arrow keys move the focus ring. ListView's own would move an unused currentIndex
+                    // and scroll away from the ring.
+                    keyNavigationEnabled: false
                     model: releases
                     width: body.width
 
@@ -355,9 +438,9 @@ Item {
                         height: 46
                         width: releaseList.rowWidth
 
-                        Keys.onEnterPressed: picker.mod.setCurrentRelease(row.model.id)
-                        Keys.onReturnPressed: picker.mod.setCurrentRelease(row.model.id)
-                        Keys.onSpacePressed: picker.mod.setCurrentRelease(row.model.id)
+                        Keys.onEnterPressed: picker.choose(row.model.id)
+                        Keys.onReturnPressed: picker.choose(row.model.id)
+                        Keys.onSpacePressed: picker.choose(row.model.id)
 
                         Rectangle {
                             anchors.fill: parent
@@ -420,7 +503,7 @@ Item {
                             cursorShape: Qt.PointingHandCursor
                             hoverEnabled: true
 
-                            onClicked: picker.mod.setCurrentRelease(row.model.id)
+                            onClicked: picker.choose(row.model.id)
                         }
 
                         VText {
@@ -439,6 +522,7 @@ Item {
                         VButton {
                             id: removeButton
 
+                            Accessible.name: "Delete " + row.model.name
                             ToolTip.delay: 500
                             ToolTip.text: "Delete this version"
                             ToolTip.visible: hovered
@@ -511,6 +595,7 @@ Item {
                     ToggleSwitch {
                         id: nightlySwitch
 
+                        accessibleName: "Include nightly builds"
                         anchors.right: parent.right
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
@@ -538,6 +623,7 @@ Item {
                     ToggleSwitch {
                         id: prereleaseSwitch
 
+                        accessibleName: "Include prereleases"
                         anchors.right: parent.right
                         anchors.rightMargin: 12
                         anchors.verticalCenter: parent.verticalCenter
@@ -577,7 +663,8 @@ Item {
                     icon: "trash"
                     small: true
                     text: "Delete this version"
-                    visible: picker.current !== null && picker.current.downloaded
+                    // An install may be unpacking the current version
+                    visible: picker.current !== null && picker.current.downloaded && !picker.switchLocked
                     width: Math.min(implicitWidth, body.width)
 
                     onClicked: picker.confirmDelete(picker.current)
@@ -653,8 +740,7 @@ Item {
             }
         }
 
-        Component.onDestruction: if (visible)
-                                     Nav.popupShown(false)
+        Component.onDestruction: Nav.popupShown(pop, false)
         onClosed: {
             // A search typed here must not hide releases the next time the menu opens
             releases.filterText = "";
@@ -671,6 +757,6 @@ Item {
             else if (installCustomButton.visible)
                 installCustomButton.forceActiveFocus();
         })
-        onVisibleChanged: Nav.popupShown(visible)
+        onVisibleChanged: Nav.popupShown(pop, visible)
     }
 }

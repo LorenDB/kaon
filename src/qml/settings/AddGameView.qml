@@ -9,11 +9,15 @@ import dev.lorendb.kaon
 Item {
     id: view
 
-    // The game being changed. Null while adding one.
+    // The name of the game when the form was filled in, for while a rescan has it between objects
+    property string editedName: ""
+    // The game being changed. Null while adding one, and for a moment during a rescan.
     readonly property Game editing: Nav.editingGame
+    // The form holds a game that was already added. Saving must never add it a second time, even if the game is gone.
+    readonly property bool forEdit: Nav.editingId !== ""
     readonly property bool looksLikeLinux: exeBox.text.trim() !== "" && !/\.exe$/i.test(exeBox.text.trim())
     readonly property string systemWine: Wine.whichWine()
-    readonly property string title: editing ? "Edit " + editing.name : "Add a game by hand"
+    readonly property string title: forEdit ? "Edit " + (editing ? editing.name : editedName) : "Add a game by hand"
     readonly property bool valid: nameBox.text.trim() !== "" && exeBox.text.trim() !== ""
 
     function artwork() {
@@ -48,6 +52,7 @@ Item {
             cardRow.text = pathOrUrl(d.card ?? "");
             heroRow.text = pathOrUrl(d.hero ?? "");
             logoRow.text = pathOrUrl(d.logo ?? "");
+            editedName = editing.name;
         } else {
             nameBox.text = "";
             exeBox.text = "";
@@ -66,6 +71,10 @@ Item {
     function submit() {
         if (!valid)
             return;
+        if (forEdit && !editing) {
+            Nav.notify("Kaon can't find " + editedName + " anymore. Nothing was saved.", "fail");
+            return;
+        }
         if (editing) {
             const name = nameBox.text.trim();
             const error = CustomGames.editGame(editing, Object.assign({
@@ -91,7 +100,8 @@ Item {
             // out of sight.
             Nav.openGame(game);
         } else {
-            Nav.notify("Kaon couldn't add that game. Check that the executable exists.", "fail");
+            Nav.notify(CustomGames.addGameError() || "Kaon couldn't add that game. Check that the executable exists.",
+                       "fail");
         }
     }
 
@@ -146,7 +156,7 @@ Item {
                 color: Theme.glassMuted
                 font.pixelSize: 13
                 lineHeight: 1.35
-                text: view.editing
+                text: view.forEdit
                       ? "Changes apply once you save. Mods already installed stay where they are, so after picking an executable in another folder, install them again from the game's page." :
                         "For games Kaon doesn't find in Steam, Heroic, Epic, or itch. Windows games run with the Wine and prefix below."
                 width: parent.width
@@ -183,6 +193,7 @@ Item {
                 TextBox {
                     id: nameBox
 
+                    accessibleName: "Name"
                     placeholder: "What the game is called"
                     width: parent.width
                 }
@@ -205,6 +216,7 @@ Item {
                     TextBox {
                         id: exeBox
 
+                        accessibleName: "Executable"
                         placeholder: "/path/to/game.exe"
                         width: parent.width - exeBrowse.width - 8
                     }
@@ -252,6 +264,7 @@ Item {
                         TextBox {
                             id: wineBox
 
+                            accessibleName: "Wine binary"
                             text: view.systemWine
                             width: parent.width - wineBrowse.width - 8
                         }
@@ -284,6 +297,7 @@ Item {
                         TextBox {
                             id: prefixBox
 
+                            accessibleName: "Wine prefix"
                             text: Wine.defaultWinePrefix()
                             width: parent.width - prefixBrowse.width - 8
                         }
@@ -468,6 +482,7 @@ Item {
             TextBox {
                 id: box
 
+                accessibleName: artRow.label
                 placeholder: "Image file or web address"
                 width: parent.width - 40 - browse.width - clear.width - 24
 
@@ -489,6 +504,7 @@ Item {
                 ToolTip.delay: 500
                 ToolTip.text: "No " + artRow.label.toLowerCase()
                 ToolTip.visible: hovered
+                accessibleName: "Clear the " + artRow.label.toLowerCase()
                 enabled: box.text !== ""
                 icon: "x"
                 quiet: true

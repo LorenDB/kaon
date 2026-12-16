@@ -11,6 +11,9 @@ import dev.lorendb.kaon
 Item {
     id: view
 
+    // A ListModel of covers for each row of them, by row key. Rows off screen are kept up to date too, so one scrolled
+    // into view starts out right. Each row of rowModel holds its own as "cards".
+    property var cardModels: ({})
     readonly property real cardW: (inner - 14 * (cols - 1)) / cols
     readonly property int cols: Math.max(2, Math.floor((inner + 14) / (118 + 14)))
     property var groups: ({
@@ -19,15 +22,15 @@ Item {
                               "native": [],
                               "none": []
                           })
-    property real heldY: 0
     readonly property real inner: width - 2 * Theme.pad
     // The chips wrap onto three lines in a small window unless they say less
     readonly property bool narrow: width < 1030
     readonly property var order: ["ready", "setup", "native", "none"]
     property bool ready: false
-    property string rowsKey: ""
-    property bool scrollLocked: false
-    property int scrollTries: 0
+    // The games in each row of covers, by row key, for the rows to pick up
+    property var rowGames: ({})
+    // The row keys in the order rowModel holds them
+    property var rowKeys: []
     property bool settled: false
     readonly property var shortTitles: ({
                                             "ready": "Ready",
@@ -37,6 +40,20 @@ Item {
                                         })
     // The loader hides this page without destroying it. parent.visible is that loader.
     readonly property bool shown: parent !== null && parent.visible
+    // Groups that are switched on
+    readonly property var shownGroups: {
+        if (librarySettings.shownJson !== "") {
+            try {
+                const parsed = JSON.parse(librarySettings.shownJson);
+                if (Array.isArray(parsed))
+                    return parsed;
+            } catch (e) {}
+        }
+        // Saved before the JSON key existed, or the default
+        return librarySettings.shownGroups;
+    }
+    // A status changed while the page was hidden. The groups are worked out again when it shows.
+    property bool stale: false
     readonly property var titles: ({
                                        "ready": "Ready for VR",
                                        "setup": "Needs setup",
@@ -49,60 +66,129 @@ Item {
         filters.close();
     }
 
-    function placeScroll() {
-        if (!scrollLocked)
-            return;
-        const maxY = list.originY + Math.max(0, list.contentHeight - list.height);
-        // A hidden list reports no height yet. Guessing would pin the user at the top, so wait until it's on screen.
-        const layoutShort = heldY > maxY + 0.5 && list.contentHeight <= list.height;
-        if (layoutShort && (scrollTries > 0 || !shown)) {
-            if (scrollTries > 0)
-                scrollTries -= 1;
-            if (shown)
-                Qt.callLater(placeScroll);
-            return;
+    // Puts a row's games in order in its ListModel, and points covers that stay at the current Game objects. Covers
+    // whose game left wait behind the others until rebuild() drops them, so a game arriving from another row is drawn
+    // from the image its old cover still holds.
+    function placeCards(cards, games) {
+        for (let i = 0; i < games.length; ++i) {
+            const g = games[i];
+            const ident = String(g.store) + "/" + g.settingsId;
+            let at = -1;
+            for (let j = i; j < cards.count; ++j) {
+                if (cards.get(j).ident === ident) {
+                    at = j;
+                    break;
+                }
+            }
+            if (at < 0) {
+                cards.insert(i, {
+                                 "ident": ident,
+                                 "game": g
+                             });
+                continue;
+            }
+            if (at > i)
+                cards.move(at, i, 1);
+            if (cards.get(i).game !== g)
+                cards.set(i, {
+                              "game": g
+                          });
         }
-        list.contentY = Math.max(list.originY, Math.min(heldY, maxY));
-        scrollLocked = false;
     }
 
+    // Rows are keyed by place, "c/ready/2" being the third row of Ready, and the covers in a row by game. A rebuild
+    // only touches what changed: a cover that stays keeps its delegate and its decoded art. A new list as the model
+    // made every cover again, and most of the art came back from disk.
     function rebuild() {
-        let rows = [];
+        let keys = [];
+        let rows = {};
+        let games = {};
         // A search looks in every group. Someone who types a game's name wants that game, whichever group it is in.
         const searching = GamesFilterModel.search !== "";
         for (const key of order) {
-            const list = groups[key];
-            const hidden = librarySettings.shownGroups.indexOf(key) < 0;
-            if (list.length === 0 || (hidden && !searching))
+            const members = groups[key];
+            const hidden = shownGroups.indexOf(key) < 0;
+            if (members.length === 0 || (hidden && !searching))
                 continue;
-            rows.push({
-                          "kind": "header",
-                          "group": key,
-                          "count": list.length,
-                          "found": hidden
-                      });
-            for (let i = 0; i < list.length; i += cols)
-                rows.push({
-                              "kind": "cards",
-                              "group": key,
-                              "games": list.slice(i, i + cols)
-                          });
+            const head = "h/" + key;
+            keys.push(head);
+            rows[head] = {
+                "rowKey": head,
+                "kind": "header",
+                "group": key,
+                "count": members.length,
+                "found": hidden
+            };
+            for (let i = 0; i < members.length; i += cols) {
+                const rowKey = "c/" + key + "/" + i / cols;
+                keys.push(rowKey);
+                rows[rowKey] = {
+                    "rowKey": rowKey,
+                    "kind": "cards",
+                    "group": key,
+                    "count": 0,
+                    "found": false
+                };
+                games[rowKey] = members.slice(i, i + cols);
+            }
         }
 
-        const key = cols + "|" + rows.map(r => r.kind === "header" ? r.group + r.count + r.found : r.games.map(g => g.store
-                                                                                                                    + ":" + g.settingsId).join(
-                                                                         ",")).join("|");
-        if (key === rowsKey)
-            return;
-        rowsKey = key;
+        // Covers first go where they belong, both in rows that stay and in new ones, while every old cover is still
+        // there. Nothing is taken away until the end.
+        let changed = [];
+        for (const key in games) {
+            const now = games[key];
+            const before = rowGames[key];
+            if (before && before.length === now.length && before.every((g, i) => g === now[i]))
+                continue;
+            if (!cardModels[key])
+                cardModels[key] = cardList.createObject(view);
+            placeCards(cardModels[key], now);
+            changed.push(key);
+        }
 
-        // Replacing the model jumps back to the top. Hold the offset the user was actually looking at.
-        const y = scrollLocked ? heldY : list.contentY;
-        scrollLocked = true;
-        heldY = y;
-        list.model = rows;
-        scrollTries = 8;
-        placeScroll();
+        let have = rowKeys.slice();
+        for (let i = 0; i < keys.length; ++i) {
+            const row = rows[keys[i]];
+            if (have[i] !== keys[i]) {
+                const from = have.indexOf(keys[i], i + 1);
+                if (from < 0) {
+                    row.cards = cardModels[keys[i]] ?? noCards;
+                    rowModel.insert(i, row);
+                    have.splice(i, 0, keys[i]);
+                    continue;
+                }
+                rowModel.move(from, i, 1);
+                have.splice(i, 0, have.splice(from, 1)[0]);
+            }
+            if (row.kind === "header") {
+                const old = rowModel.get(i);
+                if (old.count !== row.count || old.found !== row.found)
+                    rowModel.set(i, {
+                                     "count": row.count,
+                                     "found": row.found
+                                 });
+            }
+        }
+        // The view lays out changes once a frame. Make the new rows' covers now, while the old ones still hold the art.
+        list.forceLayout();
+
+        // Rows that stayed behind the others are the ones going away
+        if (have.length > keys.length)
+            rowModel.remove(keys.length, have.length - keys.length);
+        rowKeys = keys;
+        for (const key of changed) {
+            const cards = cardModels[key];
+            if (cards.count > games[key].length)
+                cards.remove(games[key].length, cards.count - games[key].length);
+        }
+        for (const key in cardModels) {
+            if (!games[key]) {
+                cardModels[key].destroy();
+                delete cardModels[key];
+            }
+        }
+        rowGames = games;
     }
 
     function regroup() {
@@ -111,6 +197,7 @@ Item {
         if (GamesFilterModel.scanning && !settled)
             return;
 
+        stale = false;
         let g = {
             "ready": [],
             "setup": [],
@@ -128,13 +215,13 @@ Item {
     }
 
     function toggleGroup(key) {
-        let shown = librarySettings.shownGroups.slice();
-        const i = shown.indexOf(key);
+        let next = shownGroups.slice();
+        const i = next.indexOf(key);
         if (i >= 0)
-            shown.splice(i, 1);
+            next.splice(i, 1);
         else
-            shown.push(key);
-        librarySettings.shownGroups = shown;
+            next.push(key);
+        librarySettings.shownJson = JSON.stringify(next);
         rebuild();
     }
 
@@ -146,28 +233,43 @@ Item {
     onShownChanged: {
         if (!ready)
             return;
-        if (!shown) {
+        if (!shown)
             closePopups();
-            return;
-        }
-        if (scrollLocked) {
-            scrollTries = 8;
-            placeScroll();
+        else if (stale)
+            regroup();
+    }
+
+    ListModel {
+        id: rowModel
+    }
+
+    // What header rows hold for covers
+    ListModel {
+        id: noCards
+    }
+
+    Component {
+        id: cardList
+
+        ListModel {
         }
     }
 
     Settings {
         id: librarySettings
 
+        // The older list. Still read while shownJson is unset, so a choice saved here carries over.
         property var shownGroups: ["ready", "setup", "native"]
+        // view.shownGroups as JSON. A list property writes an empty list as @Invalid(), which reads back as the
+        // default, so turning every group off brought the defaults back at the next start.
+        property string shownJson: ""
 
         category: "library"
     }
 
     Connections {
+        // Rescans replace the game objects even when the ids stay the same. The rows put the new ones in their covers.
         function onGamesChanged() {
-            // Rescans replace the game objects even when the ids stay the same
-            view.rowsKey = "";
             view.regroup();
         }
 
@@ -179,7 +281,6 @@ Item {
 
         function onSortTypeChanged() {
             // Proxy invalidate should already emit gamesChanged; rebuild here so sort never looks stuck.
-            view.rowsKey = "";
             view.regroup();
         }
 
@@ -187,8 +288,12 @@ Item {
     }
 
     Connections {
+        // Grouping asks for every game's status, so it waits while another page covers this one
         function onChanged() {
-            view.regroup();
+            if (view.shown)
+                view.regroup();
+            else
+                view.stale = true;
         }
 
         target: GameStatus
@@ -221,7 +326,7 @@ Item {
                     Chip {
                         required property string modelData
 
-                        checked: librarySettings.shownGroups.indexOf(modelData) >= 0
+                        checked: view.shownGroups.indexOf(modelData) >= 0
                         count: view.groups[modelData].length
                         led: Theme.led(modelData)
                         text: view.narrow ? view.shortTitles[modelData] : view.titles[modelData]
@@ -285,6 +390,7 @@ Item {
         anchors.top: topBar.bottom
         boundsBehavior: Flickable.StopAtBounds
         clip: true
+        model: rowModel
         reuseItems: true
 
         ScrollBar.vertical: GlassScrollBar {
@@ -292,21 +398,26 @@ Item {
         delegate: Item {
             id: row
 
-            required property var modelData
+            required property ListModel cards
+            required property int count
+            required property bool found
+            required property string group
+            required property string kind
+            required property string rowKey
 
-            height: modelData.kind === "header" ? 52 : view.cardW * 1.5 + 64
+            height: kind === "header" ? 52 : view.cardW * 1.5 + 64
             width: view.width
 
             Row {
                 anchors.bottom: parent.bottom
                 anchors.bottomMargin: 12
                 spacing: 10
-                visible: row.modelData.kind === "header"
+                visible: row.kind === "header"
                 x: Theme.pad
 
                 Led {
                     anchors.verticalCenter: parent.verticalCenter
-                    color: Theme.led(row.modelData.group)
+                    color: Theme.led(row.group)
                     size: 9
                 }
 
@@ -314,7 +425,7 @@ Item {
                     anchors.verticalCenter: parent.verticalCenter
                     font.pixelSize: 17
                     font.weight: Font.ExtraBold
-                    text: view.titles[row.modelData.group] ?? ""
+                    text: view.titles[row.group] ?? ""
                 }
 
                 VText {
@@ -322,7 +433,7 @@ Item {
                     color: Theme.glassFaint
                     font.pixelSize: 15
                     font.weight: Font.Bold
-                    text: row.modelData.count ?? ""
+                    text: row.count
                 }
 
                 VText {
@@ -331,20 +442,20 @@ Item {
                     elide: Text.ElideRight
                     font.pixelSize: 13
                     leftPadding: 6
-                    text: row.modelData.found === true ? "Hidden group, shown because it has what you searched for" :
-                                                         "Kaon didn't find a VR mod for these. Open a game if the engine looks wrong."
-                    visible: row.modelData.group === "none" || row.modelData.found === true
+                    text: row.found ? "Hidden group, shown because it has what you searched for" :
+                                      "Kaon didn't find a VR mod for these. Open a game if the engine looks wrong."
+                    visible: row.group === "none" || row.found
                     width: Math.min(implicitWidth, view.width - 2 * Theme.pad - 280)
                 }
             }
 
             Row {
                 spacing: 14
-                visible: row.modelData.kind === "cards"
+                visible: row.kind === "cards"
                 x: Theme.pad
 
                 Repeater {
-                    model: row.modelData.kind === "cards" ? row.modelData.games : []
+                    model: row.cards
 
                     GameCard {
                         cardWidth: view.cardW
@@ -357,11 +468,6 @@ Item {
             height: Theme.notchClearance + 30
             width: 1
         }
-
-        onContentHeightChanged: if (view.scrollLocked)
-                                    view.placeScroll()
-        onContentYChanged: if (!view.scrollLocked)
-                               view.heldY = contentY
     }
 
     // Subtle hairline and soft fade under the filter bar once the grid has scrolled.
@@ -404,8 +510,8 @@ Item {
         id: emptyState
 
         // Groups that have games but are switched off
-        readonly property var hiddenGroups: view.order.filter(k => view.groups[k].length > 0 && librarySettings.shownGroups.indexOf(
-                                                                       k) < 0)
+        readonly property var hiddenGroups: view.order.filter(k => view.groups[k].length > 0 && view.shownGroups.indexOf(k)
+                                                                   < 0)
 
         function bodyText() {
             if (GamesFilterModel.scanning)

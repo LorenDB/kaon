@@ -52,6 +52,16 @@ Popup {
             topPadding: 4
         }
 
+        // Window shortcuts don't reach an open popup, so the arrow keys move the focus ring from here
+        Keys.onPressed: event => {
+            const dx = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1 : 0;
+            const dy = event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0;
+            if (dx !== 0 || dy !== 0) {
+                Nav.moveFocus(dx, dy);
+                event.accepted = true;
+            }
+        }
+
         Column {
             id: body
 
@@ -328,8 +338,7 @@ Popup {
         }
     }
 
-    Component.onDestruction: if (visible)
-                                 Nav.popupShown(false)
+    Component.onDestruction: Nav.popupShown(pop, false)
     onOpened: Qt.callLater(pop.focusFirst)
-    onVisibleChanged: Nav.popupShown(visible)
+    onVisibleChanged: Nav.popupShown(pop, visible)
 }

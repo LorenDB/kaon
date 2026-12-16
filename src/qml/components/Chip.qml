@@ -6,6 +6,8 @@ import dev.lorendb.kaon
 Item {
     id: chip
 
+    // What a screen reader calls the chip. The count, if any, is read as its description.
+    property string accessibleName: text
     // Amber LED while something non-default is applied, even when the chip itself is unchecked
     property bool attention: false
     property bool checked: false
@@ -17,6 +19,11 @@ Item {
 
     signal toggled
 
+    Accessible.checkable: true
+    Accessible.checked: checked
+    Accessible.description: count >= 0 ? String(count) : ""
+    Accessible.name: accessibleName
+    Accessible.role: Accessible.CheckBox
     activeFocusOnTab: true
     implicitHeight: 32
     implicitWidth: row.implicitWidth + 26
@@ -29,6 +36,8 @@ Item {
         }
     }
 
+    Accessible.onPressAction: toggled()
+    Accessible.onToggleAction: toggled()
     Keys.onEnterPressed: toggled()
     Keys.onReturnPressed: toggled()
     Keys.onSpacePressed: toggled()
@@ -82,6 +91,7 @@ Item {
         }
 
         VText {
+            Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
             color: chip.checked ? Theme.glassText : Theme.glassMuted
             font.pixelSize: 13
@@ -90,6 +100,7 @@ Item {
         }
 
         VText {
+            Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
             color: chip.checked ? Theme.glassMuted : Theme.glassFaint
             font.features: ({

@@ -20,6 +20,9 @@ QtObject {
     property bool discardConfig: false
     // The game added by hand that the add form changes, or null when it adds a new one
     property Game editingGame: null
+    // Remembered like the open game, so a rescan while the form is open finds the new object
+    property string editingId: ""
+    property int editingStore: 0
     property Game game: null
 
     // Rescans replace every Game object, so the open game is remembered by store and settingsId as well.
@@ -49,11 +52,17 @@ QtObject {
         target: GameStatus
     }
     // How many menus and dialogs are open. They take Escape and the scrolling keys for themselves.
-    property int openPopups: 0
+    readonly property int openPopups: shownPopups.length
     // The page a dirty settings form was asked to leave for. Empty unless that question is open.
     property string pendingView: ""
     readonly property Connections rescans: Connections {
         function onGamesChanged() {
+            // Null when the game is gone. The form keeps what was typed, and saving says the game isn't there.
+            if (nav.editingId !== "") {
+                const edited = GamesFilterModel.gameByIdentity(nav.editingStore, nav.editingId);
+                if (nav.editingGame !== edited)
+                    nav.editingGame = edited;
+            }
             if (nav.gameId === "")
                 return;
             // Search the whole library. The filtered list hides a game the user still has open, and a rescan
@@ -76,13 +85,18 @@ QtObject {
     }
     // The last page that was actually settled on. Assigning view away from dirty settings bounces back.
     property string settledView: "library"
+    // The menus and dialogs on screen. A popup reopened while it fades out reports itself shown twice, so each one is
+    // kept once rather than counted.
+    property list<QtObject> shownPopups
     property string view: "library" // library | game | modConfig | mods | settings | addGame
 
     signal confirmRequested(string title, string text, string actionLabel, var onConfirm, bool danger, var onCancel)
+    signal focusMoveRequested(int dx, int dy)
     signal installCustomUevrRequested
 
     function addGame() {
         editingGame = null;
+        editingId = "";
         addGameFrom = view === "settings" ? "settings" : "library";
         view = "addGame";
     }
@@ -105,6 +119,8 @@ QtObject {
         if (!g || g.store !== Game.Custom)
             return;
         editingGame = g;
+        editingId = g.settingsId;
+        editingStore = g.store;
         addGameFrom = "game";
         view = "addGame";
     }
@@ -150,11 +166,19 @@ QtObject {
             discardConfig = true;
             view = next;
             discardConfig = false;
+        }, false, () => {
+            // Cancel, Escape, or B. Staying on the form.
+            pendingView = "";
         });
     }
 
     function installCustomUevr() {
         installCustomUevrRequested();
+    }
+
+    // Arrow keys inside a menu or dialog, which window shortcuts don't reach. Moves the focus ring as the stick does.
+    function moveFocus(dx, dy) {
+        focusMoveRequested(dx, dy);
     }
 
     function notify(text, kind) {
@@ -178,9 +202,20 @@ QtObject {
         view = "modConfig";
     }
 
-    // Every menu and dialog reports its visible property here as it changes
-    function popupShown(shown) {
-        openPopups = Math.max(0, openPopups + (shown ? 1 : -1));
+    // Every menu and dialog reports its visible property here as it changes, and that it is gone when destroyed.
+    // Reporting the same thing twice is harmless.
+    function popupShown(popup, shown) {
+        // A destroyed popup is left in the list as null
+        const next = [];
+        for (let i = 0; i < shownPopups.length; ++i) {
+            const p = shownPopups[i];
+            if (p && p !== popup)
+                next.push(p);
+        }
+        if (shown && popup)
+            next.push(popup);
+        if (next.length !== shownPopups.length || next.some((p, i) => p !== shownPopups[i]))
+            shownPopups = next;
     }
 
     function setKeyCapture(item, active) {

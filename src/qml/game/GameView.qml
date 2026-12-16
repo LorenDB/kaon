@@ -9,9 +9,19 @@ import dev.lorendb.kaon
 Item {
     id: view
 
+    // Opening a mod by hand goes around Launcher. It waits while any game's launch is under way, and a second click
+    // right after the first doesn't open a second injector.
+    readonly property bool canOpenMod: Launcher.phase === Launcher.Idle && !openCooldown.running
     // The mod the card on the right shows. It holds on to the last one while there is none, so that the card's bindings
     // have something to read until its loader has taken the card away.
     property Mod cardMod: null
+    // The checks the list shows. A game that needs no mod has no checklist, but a tool switched on for it can still ask
+    // for launch options.
+    readonly property var checklist: {
+        if (group === "native" || group === "none")
+            return steps.filter(s => s.key === "launchOptions");
+        return steps;
+    }
     // Installed mods that put a config file in the game. revision keeps this live across installs.
     readonly property var configMods: {
         const revision = GameStatus.revision;
@@ -54,6 +64,12 @@ Item {
     readonly property var tools: game ? GameStatus.tools(game, GameStatus.revision) : []
     readonly property var vrMods: game ? GameStatus.vrMods(game, GameStatus.revision) : []
 
+    // A length on screen in device pixels, rounded up to whole steps, for an image's sourceSize. The steps keep a resize
+    // from decoding the image again at every pixel.
+    function decodeSize(length, step) {
+        return Math.ceil(length * Screen.devicePixelRatio / step) * step;
+    }
+
     // "Unreal Engine game on Steam", or "Game on Flatpak Steam" for a sandboxed install
     function describe(g) {
         if (!g)
@@ -81,6 +97,131 @@ Item {
                                                                                                                     "";
     }
 
+    // Rescans replace Game objects, and a question or a file dialog can stay open across one. This gives a function that
+    // finds the open game again when the answer comes, or null once it has left the library.
+    function finder() {
+        if (!game)
+            return () => null;
+        const store = Number(game.store);
+        const id = game.settingsId;
+        return () => GamesFilterModel.gameByIdentity(store, id);
+    }
+
+    function openMod(m) {
+        if (!game || !m || !canOpenMod)
+            return;
+        openCooldown.restart();
+        m.launchMod(game);
+    }
+
+    // Asks before a plugin comes out of the game
+    function removePlugin(pluginName) {
+        if (!game || !cardMod)
+            return;
+        const later = finder();
+        const name = game.name;
+        const targetMod = cardMod;
+        const answer = () => removePluginNow(later(), name, targetMod, pluginName);
+        Nav.confirm("Remove " + pluginName + "?", "This deletes the plugin from this game.", "Remove", answer, true);
+    }
+
+    // The answer to removePlugin(). g is null when the game left the library while the question was open. Answers get
+    // functions of their own because a declaration inside a function's nested function stops qmllint checking the file.
+    function removePluginNow(g, gameName, targetMod, pluginName) {
+        if (!stillThere(g, gameName))
+            return;
+        const err = targetMod.removePlugin(g, pluginName);
+        if (err !== "")
+            Nav.notify(err, "fail");
+        else
+            Nav.notify("Removed " + pluginName);
+    }
+
+    function removeProfile() {
+        if (!game || !cardMod)
+            return;
+        const later = finder();
+        const name = game.name;
+        const targetMod = cardMod;
+        const answer = () => removeProfileNow(later(), name, targetMod);
+        Nav.confirm("Remove the profile for " + name + "?",
+                    "This deletes the profile from the game. Kaon keeps a copy in Backups.", "Remove", answer, true);
+    }
+
+    // The answer to removeProfile()
+    function removeProfileNow(g, gameName, targetMod) {
+        if (!stillThere(g, gameName))
+            return;
+        const err = targetMod.removeProfile(g);
+        if (err !== "")
+            Nav.notify(err, "fail");
+        else
+            Nav.notify("Removed profile for " + g.name);
+    }
+
+    // The second button on a check. Taking a mod out of the game asks first.
+    function runSecondary(step) {
+        if (!game)
+            return;
+        const action = step.secondaryAction;
+        const key = step.key;
+        if (action !== "uninstall" && action !== "repair") {
+            GameStatus.runStep(game, key, true);
+            return;
+        }
+        const name = step.title;
+        const gameName = game.name;
+        const later = finder();
+        // Other mods in the game that stop working without this one
+        const needed = GameStatus.uninstallWarning(game, key);
+        const verb = action === "repair" ? "Remove" : "Uninstall";
+        const question = action === "repair" ? "Remove " + name + " from this game?" : "Uninstall " + name
+                                               + " from this game?";
+        const text = needed !== "" ? needed + " You can install it again." :
+                                     "This takes it off this game. You can install it again.";
+        Nav.confirm(question, text, needed !== "" ? verb + " anyway" : verb, () => runStepNow(later(), gameName, key), true);
+    }
+
+    // The answer to runSecondary()
+    function runStepNow(g, gameName, key) {
+        if (stillThere(g, gameName))
+            GameStatus.runStep(g, key, true);
+    }
+
+    // Whether a game a question was about is still in the library, which a rescan may have changed while the question
+    // was open. Says so when it isn't.
+    function stillThere(g, gameName) {
+        if (!g)
+            Nav.notify(gameName + " is no longer in the library", "warn");
+        return !!g;
+    }
+
+    // checklist is a new list on every status change. The rows follow it by key, moving and adding, so a check that
+    // stays is never rebuilt and the button that was just pressed keeps keyboard focus.
+    function syncChecklist() {
+        const keys = checklist.map(step => step.key);
+        for (let i = checklistRows.count - 1; i >= 0; --i)
+            if (keys.indexOf(checklistRows.get(i).key) < 0)
+                checklistRows.remove(i);
+        for (let i = 0; i < keys.length; ++i) {
+            if (i < checklistRows.count && checklistRows.get(i).key === keys[i])
+                continue;
+            let from = -1;
+            for (let j = i + 1; j < checklistRows.count; ++j) {
+                if (checklistRows.get(j).key === keys[i]) {
+                    from = j;
+                    break;
+                }
+            }
+            if (from >= 0)
+                checklistRows.move(from, i, 1);
+            else
+                checklistRows.insert(i, {
+                                         "key": keys[i]
+                                     });
+        }
+    }
+
     function syncGame() {
         // game.store is an enum. A mixed enum-or-number temporary crashes Qt's compiled QML when stored in heldStore.
         if (!game) {
@@ -101,7 +242,11 @@ Item {
             pageFlick.contentY = 0;
     }
 
-    Component.onCompleted: syncGame()
+    Component.onCompleted: {
+        syncGame();
+        syncChecklist();
+    }
+    onChecklistChanged: syncChecklist()
     onGameChanged: Qt.callLater(syncGame)
     onShownChanged: if (!shown)
                         popupEpoch += 1
@@ -112,6 +257,16 @@ Item {
         target: view
         value: view.mod
         when: view.mod !== null
+    }
+
+    ListModel {
+        id: checklistRows
+    }
+
+    Timer {
+        id: openCooldown
+
+        interval: 3000
     }
 
     Flickable {
@@ -144,7 +299,7 @@ Item {
             Rectangle {
                 anchors.fill: parent
                 color: Theme.glassPanel
-                visible: heroArt.status !== Image.Ready
+                visible: !heroArt.showing
             }
 
             // Direct clipped hero image (no nested MultiEffect) so artwork stays razor-sharp with subtle parallax.
@@ -157,16 +312,29 @@ Item {
 
                     readonly property real parallax: Math.max(-hero.height * 0.04, Math.min(hero.height * 0.04,
                                                                                             pageFlick.contentY * 0.22))
+                    // A reload at a new size keeps the old picture up. A new game's art waits until it is ready.
+                    readonly property bool showing: status === Image.Ready || (status === Image.Loading && shownSource
+                                                                               === String(source))
+                    // The source the picture on screen was decoded from
+                    property string shownSource: ""
 
                     asynchronous: true
                     fillMode: Image.PreserveAspectCrop
                     height: parent.height * 1.08
                     mipmap: true
+                    retainWhileLoading: true
                     source: view.game ? view.game.heroImage : ""
-                    sourceSize.width: 2400
+                    // Decoded at the size it is drawn, not more than Steam's 1920x620: a bigger request enlarges the art
+                    // in memory (2400 wide made a 1920x620 hero 2400x775)
+                    sourceSize: Qt.size(Math.min(1920, view.decodeSize(width, 256)), Math.min(620, view.decodeSize(height,
+                                                                                                                   128)))
+                    visible: showing
                     width: parent.width * 1.08
                     x: (parent.width - width) / 2
                     y: (parent.height - height) / 2 + parallax
+
+                    onStatusChanged: if (status === Image.Ready)
+                                         shownSource = String(source)
                 }
             }
 
@@ -183,7 +351,7 @@ Item {
                 mipmap: true
                 source: view.game ? view.game.logoImage : ""
                 verticalAlignment: Image.AlignVCenter
-                visible: heroArt.status === Image.Ready
+                visible: heroArt.showing
                 width: hero.width * Math.max(20, view.game ? view.game.logoWidth : 40) / 100 * 0.7
                 x: view.game && view.game.logoHPosition === Game.Left ? pad : view.game && view.game.logoHPosition
                                                                         === Game.Right ? hero.width - width - pad : (
@@ -415,16 +583,20 @@ Item {
                         Repeater {
                             id: checklistRepeater
 
-                            // A game that needs no mod has no checklist, but a tool switched on for it can still ask for
-                            // launch options
-                            model: view.group === "native" || view.group === "none" ? view.steps.filter(s => s.key === "launchOptions") :
-                                                                                      view.steps
+                            model: checklistRows
 
                             Item {
                                 id: row
 
                                 required property int index
-                                required property var modelData
+                                required property string key
+                                // This check from view.checklist. A row on its way out gets a quiet stand-in.
+                                readonly property var modelData: view.checklist.find(step => step.key === key) ?? ({
+                                                                                                                       "key": key,
+                                                                                                                       "title": "",
+                                                                                                                       "detail": "",
+                                                                                                                       "state": "ok"
+                                                                                                                   })
                                 readonly property bool open: !passed
                                 // Also one line: a check that can only wait for an earlier one, with nothing to press. The
                                 // first one that waits is what the page is stuck on, and says so in full.
@@ -514,29 +686,7 @@ Item {
                                             text: row.modelData.secondaryLabel ?? ""
                                             visible: !!row.modelData.secondaryAction
 
-                                            onClicked: {
-                                                const action = row.modelData.secondaryAction;
-                                                const key = row.modelData.key;
-                                                const targetGame = view.game;
-                                                if (action === "uninstall" || action === "repair") {
-                                                    const name = row.modelData.title;
-                                                    // Other mods in the game that stop working without this one
-                                                    const needed = targetGame ? GameStatus.uninstallWarning(targetGame, key) :
-                                                                                "";
-                                                    const verb = action === "repair" ? "Remove" : "Uninstall";
-                                                    Nav.confirm(action === "repair" ? "Remove " + name + " from this game?" :
-                                                                                      "Uninstall " + name
-                                                                                      + " from this game?", needed !== ""
-                                                                ? needed + " You can install it again." :
-                                                                  "This takes it off this game. You can install it again.",
-                                                                needed !== "" ? verb + " anyway" : verb, () => {
-                                                                    if (targetGame)
-                                                                        GameStatus.runStep(targetGame, key, true);
-                                                                }, true);
-                                                } else if (targetGame) {
-                                                    GameStatus.runStep(targetGame, key, true);
-                                                }
-                                            }
+                                            onClicked: view.runSecondary(row.modelData)
                                         }
 
                                         VButton {
@@ -610,13 +760,16 @@ Item {
                             width: parent.width
 
                             VButton {
+                                // Kept enabled through the cooldown, so the focus ring stays on it. openMod() ignores the
+                                // press until then.
+                                opacity: view.canOpenMod ? 1 : 0.6
                                 small: true
                                 text: "Open " + otherMod.modelData.name
 
                                 onClicked: {
                                     const r = otherMod.modelData.currentRelease;
                                     if (r && r.downloaded)
-                                        otherMod.modelData.launchMod(view.game);
+                                        view.openMod(otherMod.modelData);
                                     else if (otherMod.modelData.userManaged)
                                         Nav.installCustomUevr();
                                     else
@@ -810,6 +963,7 @@ Item {
                     }
 
                     VButton {
+                        Accessible.name: "Wait less"
                         ToolTip.delay: 500
                         ToolTip.text: "Wait less"
                         ToolTip.visible: hovered
@@ -833,6 +987,7 @@ Item {
                     }
 
                     VButton {
+                        Accessible.name: "Wait longer"
                         ToolTip.delay: 500
                         ToolTip.text: "Wait longer"
                         ToolTip.visible: hovered
@@ -845,11 +1000,14 @@ Item {
                 }
 
                 VButton {
+                    // Kept enabled through the cooldown, so the focus ring stays on it. openMod() ignores the press until
+                    // then.
+                    opacity: view.canOpenMod ? 1 : 0.6
                     small: true
                     text: "Open " + view.cardMod.name + " now"
                     visible: view.group === "ready" && view.cardMod.type === Mod.Launchable && !view.launching
 
-                    onClicked: view.cardMod.launchMod(view.game)
+                    onClicked: view.openMod(view.cardMod)
                 }
 
                 Flow {
@@ -1011,7 +1169,7 @@ Item {
                             visible: profileSection.profileName !== ""
 
                             onClicked: {
-                                profileExporter.targetGame = view.game;
+                                profileExporter.findGame = view.finder();
                                 profileExporter.targetMod = view.cardMod;
                                 profileExporter.selectedFile = profileExporter.currentFolder + "/"
                                         + profileSection.profileName + ".zip";
@@ -1024,21 +1182,7 @@ Item {
                             text: "Remove"
                             visible: profileSection.profileName !== ""
 
-                            onClicked: {
-                                const targetGame = view.game;
-                                const targetMod = view.cardMod;
-                                if (!targetGame || !targetMod)
-                                    return;
-                                Nav.confirm("Remove the profile for " + targetGame.name + "?",
-                                            "This deletes the profile from the game. Kaon keeps a copy in Backups.", "Remove",
-                                            () => {
-                                                const err = targetMod.removeProfile(targetGame);
-                                                if (err !== "")
-                                                    Nav.notify(err, "fail");
-                                                else
-                                                    Nav.notify("Removed profile for " + targetGame.name);
-                                            }, true);
-                            }
+                            onClicked: view.removeProfile()
                         }
 
                         VButton {
@@ -1116,7 +1260,8 @@ Item {
                     FileDialog {
                         id: profileExporter
 
-                        property Game targetGame: null
+                        // Found again when the dialog closes, since a rescan may have replaced the game meanwhile
+                        property var findGame: () => null
                         property Mod targetMod: null
 
                         currentFolder: StandardPaths.standardLocations(StandardPaths.HomeLocation)[0]
@@ -1126,7 +1271,7 @@ Item {
                         title: "Save the UEVR profile"
 
                         onAccepted: {
-                            const g = profileExporter.targetGame;
+                            const g = profileExporter.findGame();
                             const m = profileExporter.targetMod;
                             if (!g || !m)
                                 return;
@@ -1236,6 +1381,7 @@ Item {
                             VButton {
                                 id: pluginRemove
 
+                                Accessible.name: "Remove " + pluginRow.modelData
                                 ToolTip.delay: 500
                                 ToolTip.text: "Remove " + pluginRow.modelData
                                 ToolTip.visible: hovered
@@ -1244,21 +1390,7 @@ Item {
                                 icon: "trash"
                                 small: true
 
-                                onClicked: {
-                                    const pluginName = pluginRow.modelData;
-                                    const targetGame = view.game;
-                                    const targetMod = view.cardMod;
-                                    if (!targetGame || !targetMod)
-                                        return;
-                                    Nav.confirm("Remove " + pluginName + "?", "This deletes the plugin from this game.",
-                                                "Remove", () => {
-                                                    const err = targetMod.removePlugin(targetGame, pluginName);
-                                                    if (err !== "")
-                                                        Nav.notify(err, "fail");
-                                                    else
-                                                        Nav.notify("Removed " + pluginName);
-                                                }, true);
-                                }
+                                onClicked: view.removePlugin(pluginRow.modelData)
                             }
                         }
                     }

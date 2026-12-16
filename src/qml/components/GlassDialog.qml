@@ -9,6 +9,8 @@ Popup {
 
     property alias buttons: buttonRow.data
     default property alias content: extra.data
+    // As tall as the window allows. A longer body scrolls, and the buttons stay in sight under it.
+    readonly property real maxHeight: Math.max(200, (Overlay.overlay ? Overlay.overlay.height : 480) - 40)
     property string text
     property string title
 
@@ -33,6 +35,36 @@ Popup {
         (safeSolid || fallback)?.forceActiveFocus();
     }
 
+    // Window shortcuts don't reach a modal dialog, so it hands the arrow keys to the focus ring itself. A text field
+    // has already used what it needs. Home and End go to the ends of a list in the body, like the executable picker.
+    function navigate(event) {
+        const dx = event.key === Qt.Key_Left ? -1 : event.key === Qt.Key_Right ? 1 : 0;
+        const dy = event.key === Qt.Key_Up ? -1 : event.key === Qt.Key_Down ? 1 : 0;
+        if (dx !== 0 || dy !== 0) {
+            Nav.moveFocus(dx, dy);
+            event.accepted = true;
+            return;
+        }
+        if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End)
+            return;
+        const items = [];
+        const stack = [extra];
+        while (stack.length) {
+            const item = stack.shift();
+            if (!item.visible || !item.enabled)
+                continue;
+            if (item.activeFocusOnTab)
+                items.push(item);
+            for (let i = 0; i < item.children.length; ++i)
+                stack.push(item.children[i]);
+        }
+        if (items.length === 0)
+            return;
+        items.sort((a, b) => a.mapToItem(extra, 0, 0).y - b.mapToItem(extra, 0, 0).y);
+        items[event.key === Qt.Key_Home ? 0 : items.length - 1].forceActiveFocus();
+        event.accepted = true;
+    }
+
     anchors.centerIn: Overlay.overlay
     closePolicy: Popup.CloseOnEscape
     focus: true
@@ -51,34 +83,72 @@ Popup {
     contentItem: Column {
         spacing: 14
 
-        VText {
-            font.pixelSize: 18
-            font.weight: Font.ExtraBold
-            text: dialog.title
+        Keys.onPressed: event => dialog.navigate(event)
+
+        Item {
+            height: Math.min(bodyColumn.height, dialog.maxHeight - dialog.topPadding - dialog.bottomPadding - parent.spacing
+                             - buttonRow.height)
             width: parent.width
-            wrapMode: Text.Wrap
-        }
 
-        VText {
-            color: Theme.glassMuted
-            font.pixelSize: 14
-            font.weight: Font.Normal
-            lineHeight: 1.35
-            linkColor: Theme.ledBlue
-            text: Theme.linkify(dialog.text)
-            textFormat: Text.StyledText
-            visible: dialog.text !== ""
-            width: parent.width
-            wrapMode: Text.Wrap
+            Flickable {
+                id: body
 
-            onLinkActivated: link => Qt.openUrlExternally(link)
-        }
+                // Focus rings reach a few pixels past their item, so the clip stands off the body by as much. On the
+                // right there is room for the scroll bar in the dialog's padding.
+                readonly property int inset: 6
 
-        Column {
-            id: extra
+                anchors.bottomMargin: -inset
+                anchors.fill: parent
+                anchors.leftMargin: -inset
+                anchors.rightMargin: -dialog.rightPadding + 4
+                anchors.topMargin: -inset
+                boundsBehavior: Flickable.StopAtBounds
+                clip: interactive
+                contentHeight: bodyColumn.height + 2 * inset
+                interactive: contentHeight > height + 1
 
-            spacing: 8
-            width: parent.width
+                ScrollBar.vertical: GlassScrollBar {
+                }
+
+                Column {
+                    id: bodyColumn
+
+                    spacing: 14
+                    width: body.parent.width
+                    x: body.inset
+                    y: body.inset
+
+                    VText {
+                        font.pixelSize: 18
+                        font.weight: Font.ExtraBold
+                        text: dialog.title
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                    }
+
+                    VText {
+                        color: Theme.glassMuted
+                        font.pixelSize: 14
+                        font.weight: Font.Normal
+                        lineHeight: 1.35
+                        linkColor: Theme.ledBlue
+                        text: Theme.linkify(dialog.text)
+                        textFormat: Text.StyledText
+                        visible: dialog.text !== ""
+                        width: parent.width
+                        wrapMode: Text.Wrap
+
+                        onLinkActivated: link => Qt.openUrlExternally(link)
+                    }
+
+                    Column {
+                        id: extra
+
+                        spacing: 8
+                        width: parent.width
+                    }
+                }
+            }
         }
 
         Row {
@@ -128,9 +198,9 @@ Popup {
         }
     }
 
-    Component.onDestruction: if (visible)
-                                 Nav.popupShown(false)
+    Component.onDestruction: Nav.popupShown(dialog, false)
+    onAboutToShow: body.contentY = 0
     // A gamepad (and the keyboard) lands on the constructive solid button. Danger stays one deliberate step away.
     onOpened: Qt.callLater(dialog.focusDefaultButton)
-    onVisibleChanged: Nav.popupShown(visible)
+    onVisibleChanged: Nav.popupShown(dialog, visible)
 }

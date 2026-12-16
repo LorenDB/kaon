@@ -9,6 +9,8 @@ import dev.lorendb.kaon
 Item {
     id: seg
 
+    // What a screen reader calls the group of options. Each option is read by its own label.
+    property string accessibleName
     readonly property Item activeItem: {
         const cur = seg.current;
         for (let i = 0; i < seg.options.length; ++i)
@@ -41,6 +43,8 @@ Item {
         naturalWidth = total;
     }
 
+    Accessible.name: accessibleName
+    Accessible.role: Accessible.Grouping
     implicitHeight: flow.implicitHeight + pad * 2
     implicitWidth: naturalWidth + pad * 2
 
@@ -120,11 +124,16 @@ Item {
                 readonly property bool active: seg.current === modelData.id
                 required property var modelData
 
+                Accessible.checkable: true
+                Accessible.checked: active
+                Accessible.name: modelData.label
+                Accessible.role: Accessible.RadioButton
                 activeFocusOnTab: true
                 height: 26
                 implicitWidth: optText.implicitWidth + 24
                 width: implicitWidth
 
+                Accessible.onPressAction: seg.picked(modelData.id)
                 Component.onCompleted: seg.recomputeWidth()
                 Keys.onEnterPressed: seg.picked(modelData.id)
                 Keys.onReturnPressed: seg.picked(modelData.id)
@@ -158,6 +167,7 @@ Item {
                 VText {
                     id: optText
 
+                    Accessible.ignored: true
                     anchors.centerIn: parent
                     color: opt.active ? (seg.shellStyle ? Theme.ink : Theme.glassText) : (seg.shellStyle ? Theme.inkMuted :
                                                                                                            Theme.glassMuted)

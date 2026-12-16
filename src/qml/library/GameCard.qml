@@ -7,15 +7,19 @@ Item {
 
     readonly property bool busy: game ? GameStatus.steps(game, GameStatus.revision).some(s => s.state === "busy") : false
     property real cardWidth: 132
-    readonly property Game game: modelData
+    // From the row's ListModel. A rescan swaps in the new object without making the card again.
+    required property Game game
     readonly property string group: game ? GameStatus.group(game, GameStatus.revision) : "none"
     readonly property bool hot: mouse.containsMouse || activeFocus
-    required property var modelData
 
+    Accessible.name: game ? game.name + ", " + summary.text : ""
+    Accessible.role: Accessible.Button
     activeFocusOnTab: true
     height: cardWidth * 1.5 + 50
     width: cardWidth
 
+    Accessible.onPressAction: if (game)
+                                  Nav.openGame(game)
     Keys.onEnterPressed: Nav.openGame(game)
     Keys.onReturnPressed: Nav.openGame(game)
     Keys.onSpacePressed: Nav.openGame(game)
@@ -185,6 +189,8 @@ Item {
         }
 
         VText {
+            id: summary
+
             anchors.verticalCenter: parent.verticalCenter
             color: Theme.glassMuted
             elide: Text.ElideRight

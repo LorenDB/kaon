@@ -474,6 +474,7 @@ Flickable {
         }
 
         ToggleSwitch {
+            accessibleName: sr.text
             anchors.right: parent.right
             anchors.verticalCenter: parent.verticalCenter
             checked: sr.checked

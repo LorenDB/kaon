@@ -6,6 +6,8 @@ import dev.lorendb.kaon
 Rectangle {
     id: box
 
+    // What a screen reader calls the field, for when the label above it isn't part of it
+    property string accessibleName: placeholder
     // A token or other secret. Characters stay visible while the field is being edited.
     property bool conceal: false
     property alias input: textInput
@@ -32,6 +34,8 @@ Rectangle {
     TextInput {
         id: textInput
 
+        Accessible.name: box.accessibleName
+        Accessible.passwordEdit: box.conceal
         activeFocusOnTab: true
         anchors.bottom: parent.bottom
         anchors.left: parent.left
@@ -51,6 +55,7 @@ Rectangle {
         verticalAlignment: TextInput.AlignVCenter
 
         VText {
+            Accessible.ignored: true
             anchors.verticalCenter: parent.verticalCenter
             color: Theme.glassFaint
             font.pixelSize: 14

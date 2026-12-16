@@ -42,6 +42,7 @@ Column {
             TextEdit {
                 id: field
 
+                Accessible.name: "Launch options"
                 activeFocusOnTab: true
                 color: Theme.glassText
                 font.family: Theme.font
