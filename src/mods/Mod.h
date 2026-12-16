@@ -256,19 +256,11 @@ public:
         Q_UNUSED(game)
         return {};
     }
-    // True when the file is a zip holding a DLL. Such profiles run code, so the UI confirms trust first.
-    Q_INVOKABLE virtual bool profileHasDll(const QUrl &source)
-    {
-        Q_UNUSED(source)
-        return false;
-    }
-    // The import and remove functions return an error in words meant for the user, or empty on success.
-    Q_INVOKABLE virtual QString importProfile(Game *game, const QUrl &source)
-    {
-        Q_UNUSED(game)
-        Q_UNUSED(source)
-        return {};
-    }
+    // Imports the profile zip at source into the game in the background, since a big one takes a while to unpack.
+    // profileImported says how it went. A zip with DLLs in it runs code in the game, so it is only imported with
+    // trustDlls; without it, profileNeedsTrust asks first, and nothing changes until the import is asked for again.
+    Q_INVOKABLE virtual void importProfile(Game *game, const QUrl &source, bool trustDlls);
+    // Returns an error in words meant for the user, or empty on success
     Q_INVOKABLE virtual QString removeProfile(Game *game)
     {
         Q_UNUSED(game)
@@ -288,12 +280,9 @@ public:
     }
     // True when the current release includes a profile zip this mod can install itself.
     Q_INVOKABLE virtual bool hasBundledProfile() const { return false; }
-    // Copies that profile into the game. Returns an error in words meant for the user, or empty on success.
-    Q_INVOKABLE virtual QString installBundledProfile(Game *game)
-    {
-        Q_UNUSED(game)
-        return {};
-    }
+    // Copies that profile into the game in the background, the way importProfile() does. profileImported says how it
+    // went.
+    Q_INVOKABLE virtual void installBundledProfile(Game *game) { Q_UNUSED(game) }
 
     // Seconds to wait after the game's binary is seen before this mod opens for manual injection.
     // Unused with auto-attach on: --attach waits for the game by itself.
@@ -345,7 +334,8 @@ public:
     bool hasNightlies() const;
     bool hasPrereleases() const;
 
-    // Set while something asynchronous, like an installer running in Wine, is working on this mod for a game.
+    // Set while something asynchronous, like an installer running in Wine or a profile import, is working on this mod
+    // for a game.
     Q_INVOKABLE bool isBusyForGame(const Game *game) const;
     void setBusyForGame(const Game *game, bool busy);
     void setBusyForGame(int store, const QString &settingsId, bool busy);
@@ -399,7 +389,8 @@ public slots:
     void installMod(Game *game);
     virtual void uninstallMod(Game *game);
 
-    void setCurrentRelease(const qint64 id);
+    // remember=false shows a stand-in without replacing the release the user picked, which comes back once it's listed
+    void setCurrentRelease(const qint64 id, bool remember = true);
 
 signals:
     void currentReleaseChanged(ModRelease *);
@@ -418,6 +409,12 @@ signals:
     void downloadFailed(const QString &message);
     // The mod is still in the game after an attempt to take it out
     void uninstallFailed(const QString &message);
+    // An importProfile() or installBundledProfile() finished. error says why the profile isn't in, in words meant for
+    // the user, or is empty when it is. replaced is true when it took the place of a profile, which is in Backups now.
+    // game is null when it left the library meanwhile.
+    void profileImported(Game *game, const QUrl &source, const QString &error, bool replaced);
+    // The profile zip importProfile() was given holds DLLs. Asking again with trustDlls imports it.
+    void profileNeedsTrust(Game *game, const QUrl &source);
 
 protected:
     // Override this to implement the actual installation logic. Your implementation must call this base function at its end!
@@ -444,6 +441,12 @@ protected:
                            const QString &mustContain,
                            std::function<void()> done,
                            std::function<QString(const QString &dir)> check = {});
+
+    // Does what importProfile() says, with this mod's settings group, and keeps the mod busy in the game meanwhile.
+    // then runs on this thread once the profile is in, with the game found again, before profileImported. announce=false
+    // leaves profileImported and profileNeedsTrust unsaid and only logs what went wrong, for an import nobody asked for.
+    void importProfileInBackground(
+        Game *game, const QUrl &source, bool trustDlls, std::function<void(Game *game)> then = {}, bool announce = true);
 
     // Override this to leave out executables the mod could be installed for, but shouldn't be when there is a better one.
     // Only asked when there is more than one. Must not return an empty list.

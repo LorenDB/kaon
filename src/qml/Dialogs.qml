@@ -1,4 +1,7 @@
+pragma ComponentBehavior: Bound
+
 import QtCore
+import QtQml.Models
 import QtQuick
 import QtQuick.Dialogs
 
@@ -17,6 +20,23 @@ Item {
     property var queuedMessages: []
     property bool toldRateLimit: false
     property bool toldTokenRejected: false
+
+    // Asks before a profile zip with DLLs in it goes into the game, then has targetMod import it after all
+    function askToTrustProfile(targetMod, game, source) {
+        // Found again when the answer comes, since a rescan may replace the game while the question is open
+        const store = Number(game.store);
+        const id = game.settingsId;
+        Nav.confirm("Trust the plugins in this profile?",
+                    "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
+                    "Import anyway", () => trustProfileNow(targetMod, GamesFilterModel.gameByIdentity(store, id), source), true,
+                    () => profileImportDone(source));
+    }
+
+    // The import is done with the file at source. One a catalog download saved can go now; the catalog leaves any other
+    // file alone.
+    function profileImportDone(source) {
+        UevrProfileCatalog.discardProfile(source);
+    }
 
     // Shows a failure. One that arrives while another is open waits its turn instead of replacing it, and the same
     // message twice in a row is shown once. log offers a button that opens the folder with Kaon's log.
@@ -65,6 +85,16 @@ Item {
             return;
         toldTokenRejected = true;
         tokenDialog.open();
+    }
+
+    // The answer to askToTrustProfile(). game is null when it left the library while the question was open.
+    function trustProfileNow(targetMod, game, source) {
+        if (!game) {
+            profileImportDone(source);
+            Nav.notify("That game is no longer in the library.", "fail");
+            return;
+        }
+        targetMod.importProfile(game, source, true);
     }
 
     anchors.fill: parent
@@ -555,32 +585,49 @@ Item {
             Nav.notify(message, "fail");
         }
 
-        function onProfileReady(game, archive, file, hasDll) {
+        function onProfileReady(game, archive, file) {
             if (!game) {
-                UevrProfileCatalog.discardProfile(archive);
+                UevrProfileCatalog.discardProfile(file);
                 return;
             }
-            const use = () => {
-                const preferred = GameStatus.preferredMod(game, GameStatus.revision);
-                const targetMod = preferred && preferred.supportsProfiles ? preferred : UEVR;
-                const err = targetMod.importProfile(game, file);
-                UevrProfileCatalog.discardProfile(archive);
-                if (err !== "")
-                    Nav.notify(err, "fail");
-                else
-                    Nav.notify("Imported profile for " + game.name);
-            };
-            const discard = () => UevrProfileCatalog.discardProfile(archive);
-            if (hasDll) {
-                Nav.confirm("Trust the plugins in this profile?",
-                            "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
-                            "Import anyway", use, true, discard);
-            } else {
-                use();
-            }
+            const preferred = GameStatus.preferredMod(game, GameStatus.revision);
+            const targetMod = preferred && preferred.supportsProfiles ? preferred : UEVR;
+            // profileImported discards the file once the import is done with it
+            targetMod.importProfile(game, file, false);
         }
 
         target: UevrProfileCatalog
+    }
+
+    // Profile imports run in the background, and may finish after the game's page has closed, so they are answered
+    // here. Every mod that supportsProfiles reports its own, and is named here: mods join GameStatus.allMods() only once
+    // the event loop runs, after this file has loaded.
+    Instantiator {
+        model: [UEVR, UEVRAFW, UEVRJoeyhodge, CustomUEVR, AvowedUEVR]
+
+        delegate: Connections {
+            id: profileReports
+
+            required property Mod modelData
+
+            function onProfileImported(game, source, error, replaced) {
+                root.profileImportDone(source);
+                if (error !== "")
+                    Nav.notify(error, "fail");
+                else if (!game)
+                    Nav.notify("Imported the profile");
+                else if (replaced)
+                    Nav.notify("Imported profile for " + game.name + ". The old one is in Backups.");
+                else
+                    Nav.notify("Imported profile for " + game.name);
+            }
+
+            function onProfileNeedsTrust(game, source) {
+                root.askToTrustProfile(profileReports.modelData, game, source);
+            }
+
+            target: modelData
+        }
     }
 
     Connections {

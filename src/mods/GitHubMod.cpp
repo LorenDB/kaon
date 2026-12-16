@@ -481,13 +481,19 @@ void GitHubMod::parseReleaseInfoJson()
     m_releases = parsed;
     endResetModel();
 
-    // The release that was current stays current, unless it's gone or the version menu now hides it. A mod with no saved
-    // release starts out on the newest one the menu shows.
-    const auto kept = releaseFromId(currentId);
+    // The saved pick stays current, unless it's gone or the version menu now hides it. Then the newest release the menu
+    // shows stands in without being saved, so the pick comes back once it's listed (or shown) again. A mod with no saved
+    // release starts out on the newest one and keeps it.
+    const qint64 saved = QSettings{}.value(settingsGroup() + "/currentRelease"_L1, 0).toLongLong();
+    const qint64 wanted = saved != 0 ? saved : currentId;
+    const auto kept = releaseFromId(wanted);
+    if (kept && (!kept->prerelease() || showsPrereleases()))
+    {
+        setCurrentRelease(wanted);
+        return;
+    }
     const auto newest = newestOfferedRelease();
-    setCurrentRelease(kept && (!kept->prerelease() || showsPrereleases()) ? currentId :
-                      newest                                              ? newest->id() :
-                                                                            m_releases.constFirst()->id());
+    setCurrentRelease(newest ? newest->id() : m_releases.constFirst()->id(), wanted == 0);
 }
 
 bool GitHubMod::showsPrereleases() const

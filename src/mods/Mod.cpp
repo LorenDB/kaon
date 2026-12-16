@@ -350,7 +350,7 @@ QHash<int, QByteArray> Mod::roleNames() const
             {Roles::Downloaded, "downloaded"_ba}};
 }
 
-void Mod::setCurrentRelease(const qint64 id)
+void Mod::setCurrentRelease(const qint64 id, const bool remember)
 {
     const auto newVersion = releaseFromId(id);
     if (!newVersion)
@@ -364,6 +364,8 @@ void Mod::setCurrentRelease(const qint64 id)
     m_currentRelease = newVersion;
     emit currentReleaseChanged(m_currentRelease);
 
+    if (!remember)
+        return;
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.setValue("currentRelease"_L1, id);
@@ -698,9 +700,81 @@ bool Mod::openProfileBackups(Game *game) const
     return !folder.isEmpty() && QDesktopServices::openUrl(QUrl::fromLocalFile(folder));
 }
 
+void Mod::importProfile(Game *game, const QUrl &source, bool trustDlls)
+{
+    Q_UNUSED(trustDlls)
+    emit profileImported(game, source, "%1 has no profiles to import."_L1.arg(displayName()), false);
+}
+
+void Mod::importProfileInBackground(
+    Game *game, const QUrl &source, bool trustDlls, std::function<void(Game *game)> then, bool announce)
+{
+    const auto report = [this, source, announce](Game *game, const QString &error, bool replaced) {
+        if (!error.isEmpty())
+            qCWarning(logger()).noquote() << "Profile" << source.fileName() << "not imported:" << error;
+        if (announce)
+            emit profileImported(game, source, error, replaced);
+    };
+    if (!game)
+    {
+        report(nullptr, "Kaon couldn't find that game."_L1, false);
+        return;
+    }
+    if (!supportsProfiles())
+    {
+        report(game, "%1 has no profiles to import."_L1.arg(displayName()), false);
+        return;
+    }
+    // Says so while an import writes to the game's profile folders: this mod's, another UEVR build's, or one for another
+    // library entry in the same prefix
+    if (const auto hold = profileHoldReason(game); !hold.isEmpty())
+    {
+        report(game, hold, false);
+        return;
+    }
+    if (isBusyForGame(game))
+    {
+        report(game, "%1 is busy with %2. Try again once it's done."_L1.arg(displayName(), game->name()), false);
+        return;
+    }
+
+    const auto store = static_cast<int>(game->store());
+    const auto settingsId = game->settingsId();
+    setBusyForGame(game, true);
+    UevrProfiles::importProfile(
+        this,
+        game,
+        source,
+        settingsGroup(),
+        trustDlls,
+        [this, store, settingsId, source, announce, report, then = std::move(then)](
+            Game *game, const UevrProfiles::ImportResult &result) {
+            setBusyForGame(store, settingsId, false);
+            if (result.needsTrust && game)
+            {
+                if (announce)
+                    emit profileNeedsTrust(game, source);
+                return;
+            }
+            if (result.needsTrust || !result.error.isEmpty())
+            {
+                report(game, result.needsTrust ? "That game is no longer in the library."_L1 : result.error, false);
+                return;
+            }
+            if (game)
+            {
+                if (then)
+                    then(game);
+                emit installedInGameChanged(game);
+            }
+            report(game, {}, result.replaced);
+        });
+}
+
 void Mod::installMod(Game *game)
 {
-    if (!game)
+    // A profile import, say, is still working on this game
+    if (!game || isBusyForGame(game))
         return;
     if (!currentRelease())
     {

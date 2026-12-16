@@ -17,6 +17,7 @@
 #include "Dotnet.h"
 #include "DownloadManager.h"
 #include "GitHub.h"
+#include "UEVR.h"
 #include "UevrPlugins.h"
 #include "UevrProfiles.h"
 #include "Wine.h"
@@ -305,6 +306,12 @@ bool UEVRAFW::applyRecommendedConfig(Game *game, QString *error)
         *err = "Kaon couldn't find a Windows executable for %1."_L1.arg(game->name());
         return false;
     }
+    // The import would copy its own config.txt over this one, or this over the import's
+    if (UevrProfiles::isImporting(game))
+    {
+        *err = UevrProfiles::manageHoldReason(game);
+        return false;
+    }
 
     // These settings are AFW's alone. Whatever another UEVR build left in the file is put aside for it first, so this
     // never writes into that build's settings.
@@ -336,12 +343,10 @@ bool UEVRAFW::runHintAction(Game *game, const QString &action)
     }
     if (action != "applyAfwConfig"_L1)
         return false;
+    // GameStatus::runStep handles this action itself and reports a failure. This path only logs one.
     QString error;
     if (!applyRecommendedConfig(game, &error))
-    {
         qCWarning(UEVRAFWLog) << "AFW config apply failed:" << error;
-        return true; // handled, even on failure — GameStatus surfaces via noticed/actionFailed
-    }
     return true;
 }
 
@@ -417,10 +422,13 @@ void UEVRAFW::downloadRelease(ModRelease *release)
         asset,
         targetDir,
         "UEVRInjector.exe"_L1,
-        [this, releaseId] {
+        [this, releaseId, targetDir] {
             // A release refresh may have replaced the ModRelease this download started with.
             if (auto *downloaded = releaseFromId(releaseId))
+            {
                 downloaded->setDownloaded(true);
+                UevrReleases::remember(downloaded, targetDir);
+            }
         },
         [](const QString &dir) {
             // AFW is inert without PureDark's plugin; refuse a zip that only has stock UEVR files.
@@ -436,8 +444,11 @@ void UEVRAFW::deleteRelease(ModRelease *release)
         return;
 
     QDir installDir{path(Paths::BasePath) + '/' + QString::number(release->id())};
-    if (installDir.removeRecursively())
-        release->setDownloaded(false);
+    if (!installDir.removeRecursively())
+        return;
+    release->setDownloaded(false);
+    if (release->assets().isEmpty())
+        UevrReleases::dropDeleted(this, release, [this] { parseReleaseInfoJson(); });
 }
 
 QStringList UEVRAFW::installedPlugins(Game *game)
@@ -474,20 +485,11 @@ QString UEVRAFW::profileName(Game *game)
     return UevrProfiles::installedProfileName(game);
 }
 
-bool UEVRAFW::profileHasDll(const QUrl &source)
+void UEVRAFW::importProfile(Game *game, const QUrl &source, bool trustDlls)
 {
-    const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
-    return UevrProfiles::zipContainsDll(local);
-}
-
-QString UEVRAFW::importProfile(Game *game, const QUrl &source)
-{
-    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
-    if (!error.isEmpty())
-        return error;
-    Aptabase::instance()->track("import-uevr-afw-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});
-    emit installedInGameChanged(game);
-    return {};
+    importProfileInBackground(game, source, trustDlls, [](Game *game) {
+        Aptabase::instance()->track("import-uevr-afw-profile"_L1, {{"game"_L1, game->name()}});
+    });
 }
 
 QString UEVRAFW::removeProfile(Game *game)
@@ -533,6 +535,12 @@ QString UEVRAFW::path(const Paths p) const
     }
 }
 
+bool UEVRAFW::isComplete(qint64 releaseId) const
+{
+    const auto dir = path(Paths::BasePath) + '/' + QString::number(releaseId);
+    return QFileInfo::exists(dir + "/UEVRInjector.exe"_L1) && QFileInfo::exists(dir + "/PDAFWPlugin.dll"_L1);
+}
+
 void UEVRAFW::refreshReleases()
 {
     fetchReleases(0);
@@ -557,9 +565,8 @@ void UEVRAFW::fetchReleases(int maxAgeSeconds)
 
 void UEVRAFW::parseReleaseInfoJson()
 {
+    // A list that isn't there yet is empty: downloaded builds are still listed
     const auto releases = GitHub::readCachedList(path(Paths::CachedReleasesJSON));
-    if (!releases.isArray())
-        return;
 
     const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
@@ -589,8 +596,7 @@ void UEVRAFW::parseReleaseInfoJson()
                 continue;
 
             const auto dir = path(Paths::BasePath) + '/' + QString::number(id);
-            const auto downloaded =
-                QFileInfo::exists(dir + "/UEVRInjector.exe"_L1) && QFileInfo::exists(dir + "/PDAFWPlugin.dll"_L1);
+            const auto downloaded = isComplete(id);
 
             QList<ModRelease::Asset> assets;
             assets.push_back({
@@ -605,6 +611,8 @@ void UEVRAFW::parseReleaseInfoJson()
             const bool prerelease = release["prerelease"_L1].toBool();
             parsed.push_back(new ModRelease{
                 id, releaseName + " - "_L1 + variantLabel, timestamp, false, prerelease, downloaded, assets, this});
+            if (downloaded)
+                UevrReleases::remember(parsed.constLast(), dir);
         }
     };
 
@@ -616,19 +624,30 @@ void UEVRAFW::parseReleaseInfoJson()
         appendVariant(release, "UEVR-joeyhodge_AFW_"_L1, "joeyhodge"_L1, "joeyhodge (UE 5.5-5.8)"_L1);
     }
 
-    if (parsed.isEmpty())
-    {
+    if (parsed.isEmpty() && releases.isArray())
         qCWarning(UEVRAFWLog) << "No UEVR AFW releases found";
+    // Downloaded builds GitHub no longer lists
+    parsed += UevrReleases::unlisted(path(Paths::BasePath), parsed, [this](qint64 id) { return isComplete(id); }, this);
+    // Keep the old list when there is nothing to replace it with, so the current release never points at a deleted one.
+    // Less what can't be used any more: a build deleted after GitHub stopped listing it can't be downloaded again.
+    const bool keepOld = parsed.isEmpty();
+    if (keepOld)
+        parsed = UevrReleases::usable(m_releases);
+    if (keepOld && parsed.size() == m_releases.size())
         return;
-    }
 
     beginResetModel();
     for (const auto release : std::as_const(m_releases))
-        release->deleteLater();
+        if (!parsed.contains(release))
+            release->deleteLater();
     m_releases = parsed;
     endResetModel();
 
-    if (currentId != 0 && !releaseFromId(currentId))
-        qCWarning(UEVRAFWLog) << "Saved UEVR AFW release" << currentId << "is no longer available";
-    setCurrentRelease(releaseFromId(currentId) ? currentId : m_releases.constFirst()->id());
+    if (m_releases.isEmpty())
+    {
+        clearCurrentRelease();
+        return;
+    }
+
+    UevrReleases::restorePicked(this, currentId, m_releases.constFirst()->id());
 }

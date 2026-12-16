@@ -4,8 +4,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QLoggingCategory>
 #include <QRegularExpression>
+#include <QSaveFile>
+#include <QSet>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -21,6 +25,112 @@
 #include "Wine.h"
 
 Q_LOGGING_CATEGORY(UEVRLog, "uevr")
+
+namespace
+{
+    // Beside the injector, so deleting the build deletes its note too
+    const auto releaseNote = "kaon-release.json"_L1;
+} // namespace
+
+void UevrReleases::remember(const ModRelease *release, const QString &dir)
+{
+    const auto path = dir + '/' + releaseNote;
+    if (!release || QFileInfo::exists(path))
+        return;
+    const QJsonObject note{
+        {"name"_L1, release->name()},
+        {"published"_L1, release->timestamp().toString(Qt::ISODateWithMs)},
+        {"nightly"_L1, release->nightly()},
+        {"prerelease"_L1, release->prerelease()},
+    };
+    const auto bytes = QJsonDocument{note}.toJson(QJsonDocument::Compact);
+    QSaveFile file{path};
+    if (!file.open(QIODevice::WriteOnly) || file.write(bytes) != bytes.size() || !file.commit())
+        qCWarning(UEVRLog) << "Could not write" << path;
+}
+
+QList<ModRelease *> UevrReleases::unlisted(const QString &base,
+                                           const QList<ModRelease *> &listed,
+                                           const std::function<bool(qint64 id)> &complete,
+                                           QObject *parent)
+{
+    QSet<qint64> known;
+    for (const auto *release : listed)
+        known.insert(release->id());
+
+    QList<ModRelease *> kept;
+    for (const auto &folder : QDir{base}.entryList(QDir::Dirs | QDir::NoDotAndDotDot))
+    {
+        bool numbered = false;
+        const qint64 id = folder.toLongLong(&numbered);
+        if (!numbered || id <= 0 || known.contains(id) || !complete(id))
+            continue;
+
+        const auto dir = base + '/' + folder;
+        QFile noteFile{dir + '/' + releaseNote};
+        const auto note =
+            noteFile.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(noteFile.readAll()).object() : QJsonObject{};
+        auto name = note["name"_L1].toString();
+        auto timestamp = QDateTime::fromString(note["published"_L1].toString(), Qt::ISODateWithMs);
+        if (!timestamp.isValid())
+            timestamp = QFileInfo{dir + "/UEVRInjector.exe"_L1}.lastModified();
+        if (name.isEmpty())
+        {
+            // Downloaded before Kaon kept notes. UEVR's own builds say which commit they are.
+            static const QRegularExpression hash{"^[0-9a-f]{7,40}$"_L1};
+            QFile revisionFile{dir + "/revision.txt"_L1};
+            const auto revision = revisionFile.open(QIODevice::ReadOnly) ?
+                                      QString::fromLatin1(revisionFile.readLine(64)).trimmed() :
+                                      QString{};
+            name = "Downloaded build (%1)"_L1.arg(hash.match(revision).hasMatch() ? revision.left(7) :
+                                                                                    timestamp.toString("yyyy-MM-dd"_L1));
+        }
+
+        qCInfo(UEVRLog) << "Keeping downloaded build" << name << "in" << dir << "that the release list lacks";
+        kept.push_back(new ModRelease{
+            id, name, timestamp, note["nightly"_L1].toBool(), note["prerelease"_L1].toBool(), true, {}, parent});
+    }
+    return kept;
+}
+
+QList<ModRelease *> UevrReleases::usable(const QList<ModRelease *> &releases)
+{
+    QList<ModRelease *> kept;
+    for (auto *release : releases)
+        if (release->downloaded() || !release->assets().isEmpty())
+            kept << release;
+    return kept;
+}
+
+void UevrReleases::restorePicked(Mod *mod, qint64 previous, qint64 fallback)
+{
+    // Every pick is saved. The rebuilt list may not have caught up with it yet.
+    const qint64 saved = QSettings{}.value(mod->settingsGroup() + "/currentRelease"_L1, 0).toLongLong();
+    const qint64 picked = saved != 0 ? saved : previous;
+    if (picked != 0 && mod->releaseFromId(picked))
+    {
+        mod->setCurrentRelease(picked);
+        return;
+    }
+
+    // The release standing in before keeps standing in, so a new one at the top of the list doesn't quietly take over
+    const qint64 standIn = saved != 0 && previous != 0 && mod->releaseFromId(previous) ? previous : fallback;
+    if (picked != 0)
+        qCWarning(mod->logger()) << "Saved" << mod->displayName() << "release" << picked << "isn't listed; using" << standIn
+                                 << "for now";
+    // Only a stand-in, so the saved pick stays
+    mod->setCurrentRelease(standIn, picked == 0);
+}
+
+void UevrReleases::dropDeleted(Mod *mod, const ModRelease *release, const std::function<void()> &rebuild)
+{
+    const auto id = release->id();
+    const bool wasCurrent = mod->currentRelease() == release;
+    rebuild();
+    // The pick is gone for good, so the stand-in restorePicked() chose is saved
+    if (const auto current = mod->currentRelease(); wasCurrent && current && current->id() != id)
+        mod->setCurrentRelease(current->id());
+}
 
 UEVR::UEVR(QObject *parent)
     : Mod{parent}
@@ -74,15 +184,15 @@ void UEVR::downloadRelease(ModRelease *release)
 
     const auto releaseId = release->id();
     const auto asset = release->assets().constFirst();
-    downloadAndUnpack(release,
-                      asset,
-                      path(Paths::UEVRBasePath) + '/' + QString::number(releaseId),
-                      "UEVRInjector.exe"_L1,
-                      [this, releaseId] {
-                          // A release refresh may have replaced the ModRelease this download started with.
-                          if (auto *downloaded = releaseFromId(releaseId))
-                              downloaded->setDownloaded(true);
-                      });
+    const auto dir = path(Paths::UEVRBasePath) + '/' + QString::number(releaseId);
+    downloadAndUnpack(release, asset, dir, "UEVRInjector.exe"_L1, [this, releaseId, dir] {
+        // A release refresh may have replaced the ModRelease this download started with.
+        if (auto *downloaded = releaseFromId(releaseId))
+        {
+            downloaded->setDownloaded(true);
+            UevrReleases::remember(downloaded, dir);
+        }
+    });
 }
 
 void UEVR::deleteRelease(ModRelease *release)
@@ -91,8 +201,11 @@ void UEVR::deleteRelease(ModRelease *release)
         return;
 
     QDir installDir{path(Paths::UEVRBasePath) + '/' + QString::number(release->id())};
-    if (installDir.removeRecursively())
-        release->setDownloaded(false);
+    if (!installDir.removeRecursively())
+        return;
+    release->setDownloaded(false);
+    if (release->assets().isEmpty())
+        UevrReleases::dropDeleted(this, release, [this] { parseReleaseInfoJson(); });
 }
 
 QStringList UEVR::installedPlugins(Game *game)
@@ -129,20 +242,11 @@ QString UEVR::profileName(Game *game)
     return UevrProfiles::installedProfileName(game);
 }
 
-bool UEVR::profileHasDll(const QUrl &source)
+void UEVR::importProfile(Game *game, const QUrl &source, bool trustDlls)
 {
-    const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
-    return UevrProfiles::zipContainsDll(local);
-}
-
-QString UEVR::importProfile(Game *game, const QUrl &source)
-{
-    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
-    if (!error.isEmpty())
-        return error;
-    Aptabase::instance()->track("import-uevr-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});
-    emit installedInGameChanged(game);
-    return {};
+    importProfileInBackground(game, source, trustDlls, [](Game *game) {
+        Aptabase::instance()->track("import-uevr-profile"_L1, {{"game"_L1, game->name()}});
+    });
 }
 
 QString UEVR::removeProfile(Game *game)
@@ -228,8 +332,9 @@ void UEVR::fetchReleases(int maxAgeSeconds)
             maxAgeSeconds);
     };
 
-    impl({"https://api.github.com/repos/praydog/UEVR/releases"_L1}, path(Paths::CachedReleasesJSON));
-    impl({"https://api.github.com/repos/praydog/UEVR-nightly/releases"_L1}, path(Paths::CachedNightliesJSON));
+    // GitHub sends 30 releases unless asked for more, and a new nightly comes out every few days
+    impl({"https://api.github.com/repos/praydog/UEVR/releases?per_page=100"_L1}, path(Paths::CachedReleasesJSON));
+    impl({"https://api.github.com/repos/praydog/UEVR-nightly/releases?per_page=100"_L1}, path(Paths::CachedNightliesJSON));
 }
 
 void UEVR::parseReleaseInfoJson()
@@ -259,8 +364,8 @@ void UEVR::parseReleaseInfoJson()
 
         const qint64 id = json["id"_L1].toInteger();
         const auto timestamp = QDateTime::fromString(json["published_at"_L1].toString(), Qt::ISODate);
-        const auto downloaded =
-            QFileInfo::exists(path(Paths::UEVRBasePath) + '/' + QString::number(id) + "/UEVRInjector.exe"_L1);
+        const auto dir = path(Paths::UEVRBasePath) + '/' + QString::number(id);
+        const auto downloaded = QFileInfo::exists(dir + "/UEVRInjector.exe"_L1);
 
         QList<ModRelease::Asset> assets;
         for (const auto &asset : json["assets"_L1].toArray())
@@ -279,8 +384,11 @@ void UEVR::parseReleaseInfoJson()
         }
 
         // A release without UEVR.zip has nothing to run, and must never end up as the current one
-        if (!assets.isEmpty())
-            parsed.push_back(new ModRelease{id, name, timestamp, nightly, prerelease, downloaded, assets, this});
+        if (assets.isEmpty())
+            return;
+        parsed.push_back(new ModRelease{id, name, timestamp, nightly, prerelease, downloaded, assets, this});
+        if (downloaded)
+            UevrReleases::remember(parsed.constLast(), dir);
     };
 
     for (const auto &release : releases)
@@ -288,17 +396,34 @@ void UEVR::parseReleaseInfoJson()
     for (const auto &nightly : nightlies)
         parseRelease(nightly, true);
 
-    // Keep the old list when there is nothing to replace it with, so the current release never points at a deleted one
-    if (parsed.isEmpty())
+    // Downloaded builds GitHub no longer lists, or that are on a list that hasn't arrived yet
+    parsed += UevrReleases::unlisted(
+        path(Paths::UEVRBasePath),
+        parsed,
+        [this](qint64 id) {
+            return QFileInfo::exists(path(Paths::UEVRBasePath) + '/' + QString::number(id) + "/UEVRInjector.exe"_L1);
+        },
+        this);
+    // Keep the old list when there is nothing to replace it with, so the current release never points at a deleted one.
+    // Less what can't be used any more: a build deleted after GitHub stopped listing it can't be downloaded again.
+    const bool keepOld = parsed.isEmpty();
+    if (keepOld)
+        parsed = UevrReleases::usable(m_releases);
+    if (keepOld && parsed.size() == m_releases.size())
         return;
 
     beginResetModel();
     for (const auto release : std::as_const(m_releases))
-        release->deleteLater();
+        if (!parsed.contains(release))
+            release->deleteLater();
     m_releases = parsed;
     endResetModel();
 
-    if (currentId != 0 && !releaseFromId(currentId))
-        qCWarning(UEVRLog) << "Saved UEVR release" << currentId << "is no longer available";
-    setCurrentRelease(releaseFromId(currentId) ? currentId : m_releases.constFirst()->id());
+    if (m_releases.isEmpty())
+    {
+        clearCurrentRelease();
+        return;
+    }
+
+    UevrReleases::restorePicked(this, currentId, m_releases.constFirst()->id());
 }

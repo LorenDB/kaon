@@ -5,8 +5,35 @@
 #include <QQmlEngine>
 #include <QSortFilterProxyModel>
 
+#include <functional>
+
 #include "Game.h"
 #include "Mod.h"
+
+// What UEVR and its forks share about their lists of releases. GitHub's list only reaches back so far: nightlies drop off
+// its end, and forks delete old releases. A build that is downloaded stays on the version menu after that, so it can
+// still be picked and deleted, from a note Kaon keeps in its folder.
+namespace UevrReleases
+{
+    // Notes what the list says about release in its download folder, dir, unless that note is there already
+    void remember(const ModRelease *release, const QString &dir);
+    // Builds downloaded into numbered folders under base that listed lacks, read back from those notes. complete says
+    // whether the folder for an id holds a whole download.
+    QList<ModRelease *> unlisted(const QString &base,
+                                 const QList<ModRelease *> &listed,
+                                 const std::function<bool(qint64 id)> &complete,
+                                 QObject *parent);
+    // Those of releases that can still be used: downloaded, or with something to download. A build deleted after GitHub
+    // stopped listing it is neither, and nothing brings it back.
+    QList<ModRelease *> usable(const QList<ModRelease *> &releases);
+    // After mod's list was rebuilt, the release the player picked is current again. A list without it (one that hasn't
+    // arrived yet, or one cut short) keeps previous, the id that was current before the rebuild, as the stand-in if it
+    // is still listed, and makes fallback current otherwise. The pick stays saved for when it is back.
+    void restorePicked(Mod *mod, qint64 previous, qint64 fallback);
+    // After an unlisted build was deleted: it can't be downloaded again, so rebuild leaves it off the list. When it was
+    // current, what takes its place is saved.
+    void dropDeleted(Mod *mod, const ModRelease *release, const std::function<void()> &rebuild);
+} // namespace UevrReleases
 
 class UEVR : public Mod
 {
@@ -63,8 +90,7 @@ public slots:
     // Per-game settings profiles: a picked profile zip is copied into this game's UEVR folders.
     // The import and remove functions return an error in words meant for the user, or empty on success.
     QString profileName(Game *game) override;
-    bool profileHasDll(const QUrl &source) override;
-    QString importProfile(Game *game, const QUrl &source) override;
+    void importProfile(Game *game, const QUrl &source, bool trustDlls) override;
     QString removeProfile(Game *game) override;
     QString profileHoldReason(Game *game) override;
 

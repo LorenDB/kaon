@@ -853,6 +853,8 @@ Item {
                         VButton {
                             required property var modelData
 
+                            // Off while a profile import rewrites the settings
+                            enabled: ModConfigs.holdReason(modelData, Nav.game, GameStatus.revision) === ""
                             icon: "sliders"
                             small: true
                             text: modelData.name
@@ -1070,20 +1072,6 @@ Item {
                         return UevrProfileCatalog.activity >= 0 && UevrProfileCatalog.isDownloading(archive);
                     }
 
-                    function importProfile(url, targetGame, targetMod) {
-                        const g = targetGame ?? view.game;
-                        const m = targetMod ?? view.cardMod;
-                        if (!g || !m)
-                            return;
-                        const replacing = m.profileName(g) !== "";
-                        const err = m.importProfile(g, url);
-                        if (err !== "")
-                            Nav.notify(err, "fail");
-                        else
-                            Nav.notify(replacing ? "Imported profile for " + g.name + ". The old one is in Backups." :
-                                                   "Imported profile for " + g.name);
-                    }
-
                     spacing: 8
                     visible: view.cardMod && view.cardMod.supportsProfiles
                     width: parent.width
@@ -1143,13 +1131,8 @@ Item {
                                                                       "Reinstall included profile"
                             visible: profileSection.bundled
 
-                            onClicked: {
-                                const err = view.cardMod.installBundledProfile(view.game);
-                                if (err !== "")
-                                    Nav.notify(err, "fail");
-                                else
-                                    Nav.notify("Installed the " + view.cardMod.name + " profile for " + view.game.name);
-                            }
+                            // Dialogs says how it went, even once this page has closed
+                            onClicked: view.cardMod.installBundledProfile(view.game)
                         }
 
                         VButton {
@@ -1290,20 +1273,13 @@ Item {
                         nameFilters: ["UEVR profile (*.zip)"]
                         title: "Pick a UEVR profile ZIP"
 
+                        // The import runs in the background. Dialogs asks about DLLs in the zip and says how it went,
+                        // even once this page has closed.
                         onAccepted: {
-                            const url = selectedFile;
                             const targetGame = view.game;
                             const targetMod = view.cardMod;
-                            if (!targetGame || !targetMod)
-                                return;
-                            if (targetMod.profileHasDll(url)) {
-                                Nav.confirm("Trust the plugins in this profile?",
-                                            "This profile ships DLL files, which run as code inside the game. Only import profiles from sources you trust.",
-                                            "Import anyway", () => profileSection.importProfile(url, targetGame, targetMod),
-                                            true);
-                            } else {
-                                profileSection.importProfile(url, targetGame, targetMod);
-                            }
+                            if (targetGame && targetMod)
+                                targetMod.importProfile(targetGame, selectedFile, false);
                         }
                     }
                 }

@@ -49,8 +49,7 @@ public slots:
     // Same settings profiles as UEVR: both read the per-game folders importProfile() writes.
     // The import and remove functions return an error in words meant for the user, or empty on success.
     QString profileName(Game *game) override;
-    bool profileHasDll(const QUrl &source) override;
-    QString importProfile(Game *game, const QUrl &source) override;
+    void importProfile(Game *game, const QUrl &source, bool trustDlls) override;
     QString removeProfile(Game *game) override;
     QString profileHoldReason(Game *game) override;
 

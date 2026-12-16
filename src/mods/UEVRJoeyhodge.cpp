@@ -11,6 +11,7 @@
 #include "Dotnet.h"
 #include "DownloadManager.h"
 #include "GitHub.h"
+#include "UEVR.h"
 #include "UevrPlugins.h"
 #include "UevrProfiles.h"
 #include "Wine.h"
@@ -78,12 +79,15 @@ void UEVRJoeyhodge::downloadRelease(ModRelease *release)
 
     const auto releaseId = release->id();
     const auto asset = release->assets().constFirst();
-    downloadAndUnpack(
-        release, asset, path(Paths::BasePath) + '/' + QString::number(releaseId), "UEVRInjector.exe"_L1, [this, releaseId] {
-            // A release refresh may have replaced the ModRelease this download started with.
-            if (auto *downloaded = releaseFromId(releaseId))
-                downloaded->setDownloaded(true);
-        });
+    const auto dir = path(Paths::BasePath) + '/' + QString::number(releaseId);
+    downloadAndUnpack(release, asset, dir, "UEVRInjector.exe"_L1, [this, releaseId, dir] {
+        // A release refresh may have replaced the ModRelease this download started with.
+        if (auto *downloaded = releaseFromId(releaseId))
+        {
+            downloaded->setDownloaded(true);
+            UevrReleases::remember(downloaded, dir);
+        }
+    });
 }
 
 void UEVRJoeyhodge::deleteRelease(ModRelease *release)
@@ -92,8 +96,11 @@ void UEVRJoeyhodge::deleteRelease(ModRelease *release)
         return;
 
     QDir installDir{path(Paths::BasePath) + '/' + QString::number(release->id())};
-    if (installDir.removeRecursively())
-        release->setDownloaded(false);
+    if (!installDir.removeRecursively())
+        return;
+    release->setDownloaded(false);
+    if (release->assets().isEmpty())
+        UevrReleases::dropDeleted(this, release, [this] { parseReleaseInfoJson(); });
 }
 
 QStringList UEVRJoeyhodge::installedPlugins(Game *game)
@@ -130,20 +137,11 @@ QString UEVRJoeyhodge::profileName(Game *game)
     return UevrProfiles::installedProfileName(game);
 }
 
-bool UEVRJoeyhodge::profileHasDll(const QUrl &source)
+void UEVRJoeyhodge::importProfile(Game *game, const QUrl &source, bool trustDlls)
 {
-    const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
-    return UevrProfiles::zipContainsDll(local);
-}
-
-QString UEVRJoeyhodge::importProfile(Game *game, const QUrl &source)
-{
-    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
-    if (!error.isEmpty())
-        return error;
-    Aptabase::instance()->track("import-uevr-joeyhodge-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});
-    emit installedInGameChanged(game);
-    return {};
+    importProfileInBackground(game, source, trustDlls, [](Game *game) {
+        Aptabase::instance()->track("import-uevr-joeyhodge-profile"_L1, {{"game"_L1, game->name()}});
+    });
 }
 
 QString UEVRJoeyhodge::removeProfile(Game *game)
@@ -214,9 +212,8 @@ void UEVRJoeyhodge::fetchReleases(int maxAgeSeconds)
 
 void UEVRJoeyhodge::parseReleaseInfoJson()
 {
+    // A list that isn't there yet is empty: downloaded builds are still listed
     const auto releases = GitHub::readCachedList(path(Paths::CachedReleasesJSON));
-    if (!releases.isArray())
-        return;
 
     const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
@@ -252,8 +249,8 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
             if (id <= 0)
                 continue;
 
-            const auto downloaded =
-                QFileInfo::exists(path(Paths::BasePath) + '/' + QString::number(id) + "/UEVRInjector.exe"_L1);
+            const auto dir = path(Paths::BasePath) + '/' + QString::number(id);
+            const auto downloaded = QFileInfo::exists(dir + "/UEVRInjector.exe"_L1);
 
             QList<ModRelease::Asset> assets;
             assets.push_back({
@@ -276,24 +273,43 @@ void UEVRJoeyhodge::parseReleaseInfoJson()
                                                  assets,
                                                  this};
             parsed.push_back(parsedRelease);
+            if (downloaded)
+                UevrReleases::remember(parsedRelease, dir);
             if (!dibr && !prerelease && (!newest || published > newest->timestamp()))
                 newest = parsedRelease;
         }
     }
 
-    if (parsed.isEmpty())
-    {
+    if (parsed.isEmpty() && releases.isArray())
         qCWarning(UEVRJoeyhodgeLog) << "No UEVR (joeyhodge) releases with a uevr.zip found";
+    // Downloaded builds GitHub no longer lists
+    parsed += UevrReleases::unlisted(
+        path(Paths::BasePath),
+        parsed,
+        [this](qint64 id) {
+            return QFileInfo::exists(path(Paths::BasePath) + '/' + QString::number(id) + "/UEVRInjector.exe"_L1);
+        },
+        this);
+    // Keep the old list when there is nothing to replace it with, so the current release never points at a deleted one.
+    // Less what can't be used any more: a build deleted after GitHub stopped listing it can't be downloaded again.
+    const bool keepOld = parsed.isEmpty();
+    if (keepOld)
+        parsed = UevrReleases::usable(m_releases);
+    if (keepOld && parsed.size() == m_releases.size())
         return;
-    }
 
     beginResetModel();
     for (const auto release : std::as_const(m_releases))
-        release->deleteLater();
+        if (!parsed.contains(release))
+            release->deleteLater();
     m_releases = parsed;
     endResetModel();
 
-    if (currentId != 0 && !releaseFromId(currentId))
-        qCWarning(UEVRJoeyhodgeLog) << "Saved UEVR (joeyhodge) release" << currentId << "is no longer available";
-    setCurrentRelease(releaseFromId(currentId) ? currentId : (newest ? newest : m_releases.constFirst())->id());
+    if (m_releases.isEmpty())
+    {
+        clearCurrentRelease();
+        return;
+    }
+
+    UevrReleases::restorePicked(this, currentId, (newest ? newest : m_releases.constFirst())->id());
 }

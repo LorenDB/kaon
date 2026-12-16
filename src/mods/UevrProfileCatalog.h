@@ -38,14 +38,15 @@ public:
     Q_INVOKABLE bool isDownloading(const QString &archive) const;
 
     // Downloads one suggested zip. profileReady hands back a local file to import; the file stays
-    // until discardProfile().
+    // until discardProfile() is given it. Each download gets a file of its own, so one import never loses its file to
+    // another download of the same zip. Any other file is left alone.
     Q_INVOKABLE void downloadProfile(Game *game, const QString &archive);
-    Q_INVOKABLE void discardProfile(const QString &archive);
+    Q_INVOKABLE void discardProfile(const QUrl &file);
 
 signals:
     void readyChanged();
     void activityChanged();
-    void profileReady(Game *game, const QString &archive, const QUrl &file, bool hasDll);
+    void profileReady(Game *game, const QString &archive, const QUrl &file);
     void profileDownloadFailed(const QString &message);
 
 private:
@@ -97,5 +98,6 @@ private:
     int m_parseGeneration{0};
     Index m_index;
     QSet<QString> m_busy;
+    // Downloaded zips waiting to be imported, by their local path
     QHash<QString, QTemporaryFile *> m_files;
 };

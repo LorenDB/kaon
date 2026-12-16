@@ -15,6 +15,7 @@
 #include "DownloadManager.h"
 #include "GamesFilterModel.h"
 #include "GitHub.h"
+#include "UEVR.h"
 #include "UevrPlugins.h"
 #include "UevrProfiles.h"
 #include "Wine.h"
@@ -27,7 +28,7 @@ namespace
     const auto SteamAppId = "2457220"_L1;
 
     // Written into the profile folder so a later release can tell its profile is the one installed.
-    const auto ProfileMarker = "kaon-profile.txt"_L1;
+    const auto ProfileMarker = UevrProfiles::markerFile;
 
     bool avowedExecutable(const QString &path)
     {
@@ -144,37 +145,53 @@ bool AvowedUEVR::hasBundledProfile() const
     return release && release->downloaded() && QFileInfo::exists(profileZipPath(release->id()));
 }
 
-QString AvowedUEVR::installBundledProfile(Game *game)
+void AvowedUEVR::installBundledProfile(Game *game)
 {
-    if (!game)
-        return "Kaon couldn't find that game."_L1;
-    if (const auto hold = profileHoldReason(game); !hold.isEmpty())
-        return hold;
+    installBundled(game, true);
+}
 
+void AvowedUEVR::installBundled(Game *game, bool announce)
+{
     const auto release = currentRelease();
+    const auto zip = release ? QUrl::fromLocalFile(profileZipPath(release->id())) : QUrl{};
+    const auto refuse = [this, game, announce, &zip](const QString &error) {
+        qCWarning(AvowedUEVRLog) << "Could not install the Avowed profile for" << (game ? game->name() : QString{}) << error;
+        if (announce)
+            emit profileImported(game, zip, error, false);
+    };
     if (!release)
-        return "Kaon doesn't have a list of Avowed VR versions yet. Check your connection and try again."_L1;
-    const auto zip = profileZipPath(release->id());
-    if (!QFileInfo::exists(zip))
-        return "Download Avowed VR before installing its profile."_L1;
-
-    const auto error = UevrProfiles::importProfile(game, QUrl::fromLocalFile(zip), settingsGroup());
-    if (!error.isEmpty())
-        return error;
-
-    const auto body = QByteArray::number(release->id()) + '\n';
-    for (const auto &dir : UevrProfiles::profileDirsForGame(game, false))
     {
-        QSaveFile marker{dir + '/'_L1 + ProfileMarker};
-        if (!marker.open(QIODevice::WriteOnly) || marker.write(body) != body.size() || !marker.commit())
-            qCWarning(AvowedUEVRLog) << "Could not record the Avowed profile version in" << dir;
+        refuse("Kaon doesn't have a list of Avowed VR versions yet. Check your connection and try again."_L1);
+        return;
+    }
+    if (!QFileInfo::exists(zip.toLocalFile()))
+    {
+        refuse("Download Avowed VR before installing its profile."_L1);
+        return;
     }
 
-    Aptabase::instance()->track("install-avowed-uevr-profile"_L1,
-                                {{"game"_L1, game->name()}, {"version"_L1, release->name()}});
-    qCInfo(AvowedUEVRLog) << "Installed Avowed profile" << release->name() << "for" << game->name();
-    emit installedInGameChanged(game);
-    return {};
+    // The player may pick another version while this unpacks. The marker names the one unpacked.
+    const auto releaseId = release->id();
+    const auto releaseName = release->name();
+    // The profile ships plugins, luakey.dll among them. They come with the build the player chose, so nobody is asked
+    // about them.
+    importProfileInBackground(
+        game,
+        zip,
+        true,
+        [releaseId, releaseName](Game *game) {
+            const auto body = QByteArray::number(releaseId) + '\n';
+            for (const auto &dir : UevrProfiles::profileDirsForGame(game, false))
+            {
+                QSaveFile marker{dir + '/'_L1 + ProfileMarker};
+                if (!marker.open(QIODevice::WriteOnly) || marker.write(body) != body.size() || !marker.commit())
+                    qCWarning(AvowedUEVRLog) << "Could not record the Avowed profile version in" << dir;
+            }
+            Aptabase::instance()->track("install-avowed-uevr-profile"_L1,
+                                        {{"game"_L1, game->name()}, {"version"_L1, releaseName}});
+            qCInfo(AvowedUEVRLog) << "Installed Avowed profile" << releaseName << "for" << game->name();
+        },
+        announce);
 }
 
 void AvowedUEVR::installProfileWhereMissing()
@@ -185,9 +202,7 @@ void AvowedUEVR::installProfileWhereMissing()
             continue;
         if (!UevrProfiles::manageHoldReason(game).isEmpty())
             continue;
-        const auto error = installBundledProfile(game);
-        if (!error.isEmpty())
-            qCWarning(AvowedUEVRLog) << "Could not install the Avowed profile for" << game->name() << error;
+        installBundled(game, false);
     }
 }
 
@@ -258,8 +273,8 @@ bool AvowedUEVR::runHintAction(Game *game, const QString &action)
 {
     if (action != "installAvowedProfile"_L1)
         return false;
-    if (const auto error = installBundledProfile(game); !error.isEmpty())
-        fail(error);
+    // profileImported reports how it went
+    installBundledProfile(game);
     return true;
 }
 
@@ -273,12 +288,13 @@ void AvowedUEVR::downloadRelease(ModRelease *release)
     const auto releaseId = release->id();
     // The two files download separately. The release isn't usable until both have landed.
     const auto landed = [this, releaseId] {
-        if (!QFileInfo::exists(injectorPath(releaseId)) || !QFileInfo::exists(profileZipPath(releaseId)))
+        if (!isComplete(releaseId))
             return;
         auto *downloaded = releaseFromId(releaseId);
         if (!downloaded)
             return;
         downloaded->setDownloaded(true);
+        UevrReleases::remember(downloaded, releaseDir(releaseId));
         if (currentRelease() && currentRelease()->id() == releaseId)
             installProfileWhereMissing();
     };
@@ -320,10 +336,11 @@ void AvowedUEVR::deleteRelease(ModRelease *release)
         QDir{dir}.removeRecursively();
     if (QFileInfo::exists(zip))
         QFile::remove(zip);
-    const bool stillDownloaded =
-        QFileInfo::exists(injectorPath(release->id())) && QFileInfo::exists(profileZipPath(release->id()));
-    if (!stillDownloaded)
-        release->setDownloaded(false);
+    if (isComplete(release->id()))
+        return;
+    release->setDownloaded(false);
+    if (release->assets().isEmpty())
+        UevrReleases::dropDeleted(this, release, [this] { parseReleaseInfoJson(); });
 }
 
 QStringList AvowedUEVR::installedPlugins(Game *game)
@@ -360,20 +377,11 @@ QString AvowedUEVR::profileName(Game *game)
     return UevrProfiles::installedProfileName(game);
 }
 
-bool AvowedUEVR::profileHasDll(const QUrl &source)
+void AvowedUEVR::importProfile(Game *game, const QUrl &source, bool trustDlls)
 {
-    const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
-    return UevrProfiles::zipContainsDll(local);
-}
-
-QString AvowedUEVR::importProfile(Game *game, const QUrl &source)
-{
-    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
-    if (!error.isEmpty())
-        return error;
-    Aptabase::instance()->track("import-avowed-uevr-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});
-    emit installedInGameChanged(game);
-    return {};
+    importProfileInBackground(game, source, trustDlls, [](Game *game) {
+        Aptabase::instance()->track("import-avowed-uevr-profile"_L1, {{"game"_L1, game->name()}});
+    });
 }
 
 QString AvowedUEVR::removeProfile(Game *game)
@@ -424,6 +432,11 @@ QString AvowedUEVR::profileZipPath(qint64 releaseId) const
     return basePath() + '/' + QString::number(releaseId) + "-profile.zip"_L1;
 }
 
+bool AvowedUEVR::isComplete(qint64 releaseId) const
+{
+    return QFileInfo::exists(injectorPath(releaseId)) && QFileInfo::exists(profileZipPath(releaseId));
+}
+
 QString AvowedUEVR::cachedReleasesPath() const
 {
     return QStandardPaths::writableLocation(QStandardPaths::CacheLocation) + "/%1_releases.json"_L1.arg(settingsGroup());
@@ -453,9 +466,8 @@ void AvowedUEVR::fetchReleases(int maxAgeSeconds)
 
 void AvowedUEVR::parseReleaseInfoJson()
 {
+    // A list that isn't there yet is empty: downloaded builds are still listed
     const auto releases = GitHub::readCachedList(cachedReleasesPath());
-    if (!releases.isArray())
-        return;
 
     const qint64 currentId = currentRelease() ? currentRelease()->id() : m_lastCurrentReleaseId;
 
@@ -498,7 +510,7 @@ void AvowedUEVR::parseReleaseInfoJson()
         if (id <= 0)
             continue;
 
-        const auto downloaded = QFileInfo::exists(injectorPath(id)) && QFileInfo::exists(profileZipPath(id));
+        const auto downloaded = isComplete(id);
         parsed.push_back(new ModRelease{id,
                                         name,
                                         QDateTime::fromString(release["published_at"_L1].toString(), Qt::ISODate),
@@ -507,21 +519,34 @@ void AvowedUEVR::parseReleaseInfoJson()
                                         downloaded,
                                         {injector, profile},
                                         this});
+        if (downloaded)
+            UevrReleases::remember(parsed.constLast(), releaseDir(id));
     }
 
-    if (parsed.isEmpty())
-    {
+    if (parsed.isEmpty() && releases.isArray())
         qCWarning(AvowedUEVRLog) << "No Avowed VR releases with UEVR.zip and a profile zip found";
+    // Downloaded builds GitHub no longer lists
+    parsed += UevrReleases::unlisted(basePath(), parsed, [this](qint64 id) { return isComplete(id); }, this);
+    // Keep the old list when there is nothing to replace it with, so the current release never points at a deleted one.
+    // Less what can't be used any more: a build deleted after GitHub stopped listing it can't be downloaded again.
+    const bool keepOld = parsed.isEmpty();
+    if (keepOld)
+        parsed = UevrReleases::usable(m_releases);
+    if (keepOld && parsed.size() == m_releases.size())
         return;
-    }
 
     beginResetModel();
     for (const auto release : std::as_const(m_releases))
-        release->deleteLater();
+        if (!parsed.contains(release))
+            release->deleteLater();
     m_releases = parsed;
     endResetModel();
 
-    if (currentId != 0 && !releaseFromId(currentId))
-        qCWarning(AvowedUEVRLog) << "Saved Avowed VR release" << currentId << "is no longer available";
-    setCurrentRelease(releaseFromId(currentId) ? currentId : m_releases.constFirst()->id());
+    if (m_releases.isEmpty())
+    {
+        clearCurrentRelease();
+        return;
+    }
+
+    UevrReleases::restorePicked(this, currentId, m_releases.constFirst()->id());
 }

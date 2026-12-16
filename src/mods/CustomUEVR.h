@@ -67,8 +67,7 @@ public slots:
 
     // Same settings profiles as UEVR: custom forks read the per-game folders importProfile() writes.
     QString profileName(Game *game) override;
-    bool profileHasDll(const QUrl &source) override;
-    QString importProfile(Game *game, const QUrl &source) override;
+    void importProfile(Game *game, const QUrl &source, bool trustDlls) override;
     QString removeProfile(Game *game) override;
     QString profileHoldReason(Game *game) override;
 

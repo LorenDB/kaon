@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include <QAbstractListModel>
 #include <QByteArray>
 #include <QQmlEngine>
@@ -87,8 +89,13 @@ private:
     // The config file from the cached download, and one shipped value per row of m_document
     QByteArray m_shippedBytes;
     QStringList m_shippedValues;
+    // Why the file can't be written now, in words meant for the user, or empty when it can. Unset for a file nothing
+    // else rewrites.
+    std::function<QString()> m_hold;
 
     void applyShippedValues();
+    // Says why in error and returns true when m_hold has a reason
+    bool held();
 };
 
 // Which installed mods have a config file, and the one the settings page is editing.
@@ -110,6 +117,9 @@ public:
 
     // revision is unused. A QML binding passes GameStatus.revision so it runs again when installs change.
     Q_INVOKABLE bool available(Mod *mod, Game *game, int revision = 0) const;
+    // Why mod's settings for game can't be opened or saved right now, e.g. a profile import is rewriting them. Empty
+    // when they can. revision as for available().
+    Q_INVOKABLE QString holdReason(Mod *mod, Game *game, int revision = 0) const;
     Q_INVOKABLE bool open(Mod *mod, Game *game);
 
 signals:

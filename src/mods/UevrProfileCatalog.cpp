@@ -22,7 +22,6 @@
 
 #include "DownloadManager.h"
 #include "Game.h"
-#include "UevrProfiles.h"
 
 Q_LOGGING_CATEGORY(UevrCatalogLog, "uevr.catalog")
 
@@ -458,7 +457,7 @@ void UevrProfileCatalog::saveProfile(Game *game, const QString &archive, const Q
         return;
     }
 
-    discardProfile(archive);
+    // A new file even when the same zip was downloaded before: an import may still be reading that one
     auto *file = new QTemporaryFile{QDir::tempPath() + "/kaon-uevr-XXXXXX.zip"_L1, this};
     file->setAutoRemove(true);
     if (!file->open() || file->write(data) != data.size() || !file->flush())
@@ -468,12 +467,14 @@ void UevrProfileCatalog::saveProfile(Game *game, const QString &archive, const Q
         return;
     }
 
-    m_files.insert(archive, file);
-    emit profileReady(game, archive, QUrl::fromLocalFile(file->fileName()), UevrProfiles::zipContainsDll(file->fileName()));
+    m_files.insert(file->fileName(), file);
+    // Whether it holds DLLs, which the player is asked about, is the import's to find out: that takes unpacking a zip
+    // wrapped in this one, which is slow work for this thread
+    emit profileReady(game, archive, QUrl::fromLocalFile(file->fileName()));
 }
 
-void UevrProfileCatalog::discardProfile(const QString &archive)
+void UevrProfileCatalog::discardProfile(const QUrl &file)
 {
-    if (auto *file = m_files.take(archive))
-        delete file;
+    if (auto *saved = m_files.take(file.toLocalFile()))
+        delete saved;
 }

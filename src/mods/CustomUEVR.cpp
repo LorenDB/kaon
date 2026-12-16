@@ -456,20 +456,11 @@ QString CustomUEVR::profileName(Game *game)
     return UevrProfiles::installedProfileName(game);
 }
 
-bool CustomUEVR::profileHasDll(const QUrl &source)
+void CustomUEVR::importProfile(Game *game, const QUrl &source, bool trustDlls)
 {
-    const auto local = source.isLocalFile() ? source.toLocalFile() : source.toString();
-    return UevrProfiles::zipContainsDll(local);
-}
-
-QString CustomUEVR::importProfile(Game *game, const QUrl &source)
-{
-    const auto error = UevrProfiles::importProfile(game, source, settingsGroup());
-    if (!error.isEmpty())
-        return error;
-    Aptabase::instance()->track("import-custom-uevr-profile"_L1, {{"game"_L1, game ? game->name() : QString{}}});
-    emit installedInGameChanged(game);
-    return {};
+    importProfileInBackground(game, source, trustDlls, [](Game *game) {
+        Aptabase::instance()->track("import-custom-uevr-profile"_L1, {{"game"_L1, game->name()}});
+    });
 }
 
 QString CustomUEVR::removeProfile(Game *game)

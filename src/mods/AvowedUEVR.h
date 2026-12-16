@@ -48,7 +48,7 @@ public:
 
     // The profile zip from the current release is on disk.
     bool hasBundledProfile() const override;
-    QString installBundledProfile(Game *game) override;
+    void installBundledProfile(Game *game) override;
 
 public slots:
     void downloadRelease(ModRelease *release) override;
@@ -60,8 +60,7 @@ public slots:
     QString pluginHoldReason(Game *game) override;
 
     QString profileName(Game *game) override;
-    bool profileHasDll(const QUrl &source) override;
-    QString importProfile(Game *game, const QUrl &source) override;
+    void importProfile(Game *game, const QUrl &source, bool trustDlls) override;
     QString removeProfile(Game *game) override;
     QString profileHoldReason(Game *game) override;
 
@@ -77,11 +76,15 @@ private:
     QString releaseDir(qint64 releaseId) const;
     QString injectorPath(qint64 releaseId) const;
     QString profileZipPath(qint64 releaseId) const;
+    // Both files of the release are there
+    bool isComplete(qint64 releaseId) const;
     QString cachedReleasesPath() const;
 
     // Release id recorded when Kaon last installed the bundled profile, or 0 when it wasn't.
     int bundledProfileRelease(const Game *game) const;
     bool hasAvowedScripts(const Game *game) const;
+    // installBundledProfile(). announce=false only logs how it went, for an install nobody asked for.
+    void installBundled(Game *game, bool announce);
     // Copies the bundled profile into Avowed installs that have a prefix and no profile yet.
     void installProfileWhereMissing();
 

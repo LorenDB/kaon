@@ -8,6 +8,7 @@
 
 #include "Game.h"
 #include "GameStatus.h"
+#include "GamesFilterModel.h"
 #include "GitHubMod.h"
 #include "UevrProfiles.h"
 
@@ -1377,8 +1378,20 @@ void ModConfigDocument::discardChanges()
     emit dirtyChanged();
 }
 
+bool ModConfigDocument::held()
+{
+    const auto reason = m_hold ? m_hold() : QString{};
+    if (reason.isEmpty())
+        return false;
+    m_error = reason;
+    emit errorChanged();
+    return true;
+}
+
 bool ModConfigDocument::resetToDownload()
 {
+    if (held())
+        return false;
     if (m_shippedBytes.isEmpty())
     {
         m_error = "Kaon doesn't have the downloaded copy of these settings."_L1;
@@ -1406,6 +1419,8 @@ bool ModConfigDocument::resetToDownload()
 
 bool ModConfigDocument::save()
 {
+    if (held())
+        return false;
     QString text;
     QString error;
     if (!ConfigText::saveText(m_document, &text, &error))
@@ -1462,6 +1477,15 @@ bool ModConfigs::available(Mod *mod, Game *game, int revision) const
     return !mod->supportsProfiles() || GameStatus::instance()->preferredMod(game) == mod;
 }
 
+QString ModConfigs::holdReason(Mod *mod, Game *game, int revision) const
+{
+    Q_UNUSED(revision)
+    // Every UEVR build reads the game's profile folder, and an import rewrites it
+    if (!mod || !game || !mod->supportsProfiles() || !UevrProfiles::isImporting(game))
+        return {};
+    return UevrProfiles::manageHoldReason(game);
+}
+
 bool ModConfigs::open(Mod *mod, Game *game)
 {
     const auto fail = [this](const QString &message) {
@@ -1472,6 +1496,8 @@ bool ModConfigs::open(Mod *mod, Game *game)
     if (!mod || !game)
         return fail("Kaon couldn't open those settings."_L1);
 
+    if (const auto hold = holdReason(mod, game); !hold.isEmpty())
+        return fail(hold);
     // Another UEVR build may have left its settings in the file. This build's own come back first, as when it launches.
     if (mod->supportsProfiles())
         UevrProfiles::switchConfigTo(game, mod->settingsGroup());
@@ -1505,6 +1531,27 @@ bool ModConfigs::open(Mod *mod, Game *game)
                                        ConfigText::loadText(schema.syntax, decodeConfigUtf8(file.readAll()), schema.specs),
                                        std::move(shipped),
                                        this};
+    if (mod->supportsProfiles())
+    {
+        // Asked again on each save. A rescan may replace the game while the form is open, so it is found again by its
+        // identity.
+        const QPointer<Game> guard{game};
+        const auto store = static_cast<int>(game->store());
+        const auto settingsId = game->settingsId();
+        const auto stamp = UevrProfiles::importStamp(game);
+        next->m_hold = [guard, store, settingsId, stamp]() -> QString {
+            const auto *current = guard ? guard.data() : GamesFilterModel::instance()->gameByIdentity(store, settingsId);
+            if (!current)
+                return {};
+            if (UevrProfiles::isImporting(current))
+                return UevrProfiles::manageHoldReason(current);
+            // What the form holds would put back the config.txt the import replaced
+            if (UevrProfiles::importStamp(current) != stamp)
+                return "A profile was imported for %1 while these settings were open. Open them again to see the "
+                       "imported ones."_L1.arg(current->name());
+            return {};
+        };
+    }
     auto *previous = m_document;
     m_document = next;
     m_error.clear();
