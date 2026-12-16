@@ -6,7 +6,9 @@
 
 #include <QFuture>
 #include <QImage>
+#include <QList>
 #include <QLockFile>
+#include <QPointer>
 
 #include <memory>
 
@@ -31,7 +33,8 @@ class QTimer;
 // a text field with the laser brings up SteamVR's keyboard, which types into it.
 //
 // Frames go up as an OpenGL texture, and only when the window actually
-// changed. SetOverlayRaw is not used: SteamVR builds a fresh compositor image
+// rendered something new while the tab or panel can be seen; an idle window
+// costs nothing. SetOverlayRaw is not used: SteamVR builds a fresh compositor image
 // for every Raw upload and shows nothing until it has loaded, so each update
 // flashed the tab transparent for a frame or two. A texture is copied into a
 // shared image SteamVR keeps, so the old frame stays up until the new one
@@ -45,7 +48,11 @@ class QTimer;
 // SteamVR's OpenXR runtime does not expose XR_EXTX_overlay, so a running
 // SteamVR scene uses the OpenVR dashboard tab. WiVRn and Monado do expose it:
 // the window is an OpenXR overlay session composited on top of whatever else
-// is running, or a regular session when that extension is missing. The OpenVR
+// is running, or a regular session when that extension is missing. When
+// active_runtime.json names one of those but a real SteamVR is installed too,
+// a running SteamVR still gets the dashboard tab (the two take turns if it
+// refuses), so a stale runtime link cannot keep the tab away. Closing the
+// panel from the headset keeps it closed until Settings asks again. The OpenVR
 // client library is linked statically and loads vrclient at runtime, and the
 // OpenXR loader is opened only when needed, so Kaon still starts when neither
 // runtime is installed. Everything here stays dormant until the switch in
@@ -109,11 +116,17 @@ private:
     void refreshAvailability();
     QString unavailableStatus() const;
     void ensureConnected();
+    Backend pickBackend();
+    QString waitingForEitherStatus() const;
+    void updateEventTimer();
+    void clearDismissal();
+    void onAboutToQuit();
 #if defined(KAON_OPENXR)
     void beginOpenXr();
     void onOpenXrConnected(bool overlaySession, quint64 generation);
-    void onOpenXrFailed(const QString &message, quint64 generation);
-    void onOpenXrLost(quint64 generation);
+    void onOpenXrFailed(const QString &message, bool runtimeMissing, quint64 generation);
+    void onOpenXrLost(quint64 generation, bool exitRequested);
+    void onOpenXrRendering(bool rendering, quint64 generation);
     void pushOpenXrFrame(bool force);
     void pointerMove(const QPointF &windowPos);
     void pointerButton(const QPointF &windowPos, bool down);
@@ -132,6 +145,10 @@ private:
     void onEventTick();
     void onFrameTick();
     void pushFrame(bool force = false);
+    void watchWindow(QQuickWindow *window);
+    void stopMirroring();
+    void onWindowFrame();
+    void scheduleFrame();
 #if defined(KAON_OPENVR)
     bool uploadTexture(const QImage &image);
     bool makeGlCurrent();
@@ -172,6 +189,28 @@ private:
     bool m_showOnConnect = false;
     QString m_status;
 
+    // While a VR_Init runs on the worker it holds OpenVR's global lock, which
+    // VR_IsRuntimeInstalled waits on too; the UI thread keeps the cached
+    // answer meanwhile instead of freezing until the handshake ends.
+    bool m_openVrHandshake = false;
+    // Both a real SteamVR and another OpenXR runtime (WiVRn, Monado) are
+    // installed; each attempt picks whichever looks up.
+    bool m_eitherRuntime = false;
+    QString m_openXrRuntimeName;
+    // The backend whose last attempt failed, so the next one tries the other.
+    Backend m_lastFailed = Backend::None;
+    // The last OpenVR failure was SteamVR not running (rather than refusing).
+    bool m_steamVrWasDown = false;
+    // Any OpenVR attempt failed since the last connection: SteamVR may have
+    // only just booted, and registering into it too early wedges it.
+    bool m_openVrFailedBefore = false;
+    // Closed from inside the headset. Stays closed until the switch or Retry
+    // in Settings, or until the runtime that closed it goes away.
+    bool m_dismissed = false;
+    // Runtime service processes alive at the dismissal; empty when none were
+    // visible, and then only Settings brings the panel back.
+    QList<qint64> m_dismissedBy;
+
 #if defined(KAON_OPENVR)
     vr::VROverlayHandle_t m_mainHandle = vr::k_ulOverlayHandleInvalid;
     vr::VROverlayHandle_t m_thumbHandle = vr::k_ulOverlayHandleInvalid;
@@ -185,6 +224,12 @@ private:
 
     // Skips re-uploading a window that has not changed.
     QImage m_lastUploaded;
+    // The window rendered a frame since the last grab. Grabbing forces a
+    // render and a full GPU readback, so it only happens when this is set.
+    bool m_windowDirty = true;
+    qint64 m_lastGrabMs = 0;
+    QPointer<QQuickWindow> m_watchedWindow;
+    QMetaObject::Connection m_frameSwapped;
 
 #if defined(KAON_OPENVR)
     // The overlay's texture lives in a private GL context, independent of
@@ -196,6 +241,8 @@ private:
     uint m_texture = 0;
     int m_textureWidth = 0;
     int m_textureHeight = 0;
+    // Bottom-up copy of the frame for GL, reused instead of allocated anew.
+    QImage m_flipped;
 #endif
 
     // Bumped on every shutdown so a VR_Init that is still handshaking in the
@@ -207,7 +254,8 @@ private:
     bool m_settling = false;
     // Forces the next connect to re-register the manifest even when known.
     bool m_forceManifest = false;
-    // Consecutive failed handshakes; backs the reconnect timer off.
+    // Consecutive failed attempts (either backend, or the overlay lock being
+    // taken); backs the reconnect timer off.
     int m_failCount = 0;
     // Only one Kaon may own the dashboard tab. A second instance (e.g. the
     // desktop app plus a SteamVR auto-launch) uploading to the same overlay
@@ -218,6 +266,7 @@ private:
     Qt::MouseButtons m_mouseButtons{};
     qint64 m_lastAttemptMs = 0;
     // Frames go up faster until then, while VR input is still animating.
+    // The pace only matters while the window is actually rendering.
     qint64 m_boostUntil = 0;
     // Wheel timestamps must keep increasing for Flickable to take them.
     quint64 m_lastWheelTimestamp = 0;

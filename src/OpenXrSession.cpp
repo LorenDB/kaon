@@ -13,6 +13,7 @@
 #include <QOpenGLExtraFunctions>
 #include <QOpenGLShaderProgram>
 #include <QPainter>
+#include <QPointer>
 #include <QSurfaceFormat>
 #include <QThread>
 #include <QtGui/qguiapplication_platform.h>
@@ -42,6 +43,9 @@ namespace
     constexpr float kBeamThicknessM = 0.008f;
     constexpr float kBeamReachM = 1.6f;
     constexpr int64_t kSwapchainWaitNs = 100000000;
+    // How often an idle session (headset asleep, runtime not ready yet)
+    // looks for state changes. Nothing is drawn meanwhile.
+    constexpr unsigned long kIdlePollMs = 50;
     constexpr float kTriggerClick = 0.6f;
     constexpr float kScrollDeadzone = 0.55f;
     constexpr qint64 kScrollRepeatMs = 160;
@@ -140,6 +144,8 @@ namespace
     // throws the whole panel away; paint it over an opaque fill first.
     // grabWindow tags the screen scale. Leaving that set makes the painter
     // draw the window at 1/scale and the fill shows as bars around it.
+    // The staging shader does the same on the GPU; this is for the fallback
+    // upload that writes the swapchain image directly.
     QImage opaqueCopy(const QImage &image)
     {
         QImage src = image.convertToFormat(QImage::Format_RGBA8888);
@@ -150,6 +156,22 @@ namespace
         painter.drawImage(QPoint{0, 0}, src);
         return flat;
     }
+
+    // The staging texture holds the grab as is: top-down and with the
+    // window's alpha. GL stores row 0 at the bottom and WiVRn flips a GL
+    // layer again on the way to the headset, so sample it upside down and the
+    // two inversions leave the window upright. The alpha goes over the same
+    // opaque fill as opaqueCopy(), or a black void would swallow the
+    // translucent parts.
+    constexpr const char *kStagingFragmentShader = "#version 330\n"
+                                                   "in vec2 vUv;\n"
+                                                   "uniform sampler2D img;\n"
+                                                   "out vec4 color;\n"
+                                                   "const vec3 fill = vec3(27.0, 27.0, 34.0) / 255.0;\n"
+                                                   "void main() {\n"
+                                                   "    vec4 c = texture(img, vec2(vUv.x, 1.0 - vUv.y));\n"
+                                                   "    color = vec4(mix(fill, c.rgb, c.a), 1.0);\n"
+                                                   "}\n";
 
     QSurfaceFormat openGlFormat()
     {
@@ -352,25 +374,44 @@ public:
         QMutexLocker lock{&mutex};
         pending = image;
         window = windowSize;
-        dirty = true;
+        ++serial;
     }
 
-    bool take(QImage *image, QSize *windowSize)
+    // The newest frame not yet in the headset. It stays pending until
+    // delivered() confirms the upload, so a frame whose swapchain image could
+    // not be had is retried next time instead of being lost.
+    bool peek(QImage *image, QSize *windowSize, quint64 *frameSerial)
     {
         QMutexLocker lock{&mutex};
-        if (!dirty)
+        if (serial == shown)
             return false;
         *image = pending;
         *windowSize = window;
-        dirty = false;
+        *frameSerial = serial;
         return true;
+    }
+
+    // A newer frame that arrived during the upload stays pending.
+    void delivered(quint64 frameSerial)
+    {
+        QMutexLocker lock{&mutex};
+        shown = std::max(shown, frameSerial);
+    }
+
+    void clear()
+    {
+        QMutexLocker lock{&mutex};
+        pending = {};
+        window = {};
+        shown = serial;
     }
 
 private:
     QMutex mutex;
     QImage pending;
     QSize window;
-    bool dirty = false;
+    quint64 serial = 0;
+    quint64 shown = 0;
 };
 
 struct OpenXrLoop
@@ -383,6 +424,11 @@ struct OpenXrLoop
     bool haveEglExt = false;
     bool sessionRunning = false;
     bool runtimeLost = false;
+    // The runtime ended the session on purpose (EXITING), e.g. the user
+    // closed Kaon from the headset menu.
+    bool exitRequested = false;
+    // The failure was the runtime not running, not a refusal.
+    bool missing = false;
     bool inputReady = false;
 
     XrInstance instance = XR_NULL_HANDLE;
@@ -414,6 +460,11 @@ struct OpenXrLoop
     QOpenGLShaderProgram *stagingProgram = nullptr;
     bool stagingShaderFailed = false;
     GLuint stagingVao = 0;
+    // Kept across frames; only a size change reallocates it.
+    GLuint stagingTexture = 0;
+    int stagingW = 0;
+    int stagingH = 0;
+    GLuint drawFbo = 0;
     bool uploadWarned = false;
 
     XrActionSet actionSet = XR_NULL_HANDLE;
@@ -465,7 +516,10 @@ struct OpenXrLoop
         if (XR_SUCCEEDED(result))
             return true;
         if (runtimeMissing(result))
+        {
+            missing = true;
             return fail("Waiting for the OpenXR runtime. Start WiVRn or Monado; Kaon attaches on its own."_L1, true);
+        }
         return fail(QString::fromUtf8(what) + " failed ("_L1 + resultString(result) + ")."_L1);
     }
 
@@ -880,6 +934,10 @@ struct OpenXrLoop
         if (failedSwapW == width && failedSwapH == height)
             return false;
         destroySwapchain();
+        // Nothing has been released into the new swapchain yet. A layer
+        // naming it before the first successful upload is invalid, and the
+        // runtime would end the session over it.
+        haveImage = false;
 
         uint32_t formatCount = 0;
         if (XR_FAILED(api.xrEnumerateSwapchainFormats(session, 0, &formatCount, nullptr)) || formatCount == 0)
@@ -961,12 +1019,7 @@ struct OpenXrLoop
                                                                         "    vUv = p;\n"
                                                                         "    gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);\n"
                                                                         "}\n") &&
-                                stagingProgram->addShaderFromSourceCode(QOpenGLShader::Fragment,
-                                                                        "#version 330\n"
-                                                                        "in vec2 vUv;\n"
-                                                                        "uniform sampler2D img;\n"
-                                                                        "out vec4 color;\n"
-                                                                        "void main() { color = texture(img, vUv); }\n") &&
+                                stagingProgram->addShaderFromSourceCode(QOpenGLShader::Fragment, kStagingFragmentShader) &&
                                 stagingProgram->link();
             if (!linked)
             {
@@ -996,16 +1049,25 @@ struct OpenXrLoop
         return true;
     }
 
-    bool upload(QOpenGLExtraFunctions *gl, const QImage &image)
+    // NoImage leaves the frame pending for the next headset frame. Rejected means the image was written and released
+    // but OpenGL reported an error: trying the same frame again every headset frame would only repeat it.
+    enum class Upload
+    {
+        NoImage,
+        Written,
+        Rejected
+    };
+
+    Upload upload(QOpenGLExtraFunctions *gl, const QImage &image)
     {
         if (!ensureSwapchain(image.width(), image.height()))
-            return false;
+            return Upload::NoImage;
         if (!imageAcquired)
         {
             XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
             uint32_t index = 0;
             if (XR_FAILED(api.xrAcquireSwapchainImage(swapchain, &acquire, &index)) || index >= images.size())
-                return false;
+                return Upload::NoImage;
             imageAcquired = true;
             acquiredIndex = index;
         }
@@ -1015,58 +1077,87 @@ struct OpenXrLoop
         // XR_TIMEOUT_EXPIRED is positive (XR_SUCCEEDED is true); only XR_SUCCESS grants write access.
         const XrResult waitResult = api.xrWaitSwapchainImage(swapchain, &wait);
         if (waitResult != XR_SUCCESS)
-            return false;
+            return Upload::NoImage;
 
         bool wrote = false;
-        // OpenGL stores row 0 at the bottom. The grab is top-down, and
-        // WiVRn flips a GL layer again on the way to the headset, so flip
-        // here and the two inversions leave the window upright. A blit
-        // into the imported image does not land; draw into its framebuffer.
-        // An sRGB target would encode these already-encoded bytes on the
-        // way out, so leave that conversion off.
+        // A blit into the imported image does not land; draw into its
+        // framebuffer. An sRGB target would encode these already-encoded
+        // bytes on the way out, so leave that conversion off.
         for (GLenum stale = gl->glGetError(); stale != GL_NO_ERROR; stale = gl->glGetError())
         {
         }
         if (swapSrgb)
             gl->glDisable(GL_FRAMEBUFFER_SRGB);
-        const QImage rows = opaqueCopy(image).flipped(Qt::Vertical);
-        const int rowLength = rows.bytesPerLine() / 4;
+        // Uploaded as grabbed (top-down, straight alpha); the staging shader
+        // flips it and flattens the alpha, so the grab is not copied twice
+        // on the CPU first.
+        const QImage pixels =
+            image.format() == QImage::Format_RGBA8888 ? image : image.convertToFormat(QImage::Format_RGBA8888);
+        const int rowLength = static_cast<int>(pixels.bytesPerLine() / 4);
 
-        GLuint staging = 0;
-        GLuint drawFbo = 0;
-        gl->glGenTextures(1, &staging);
-        gl->glBindTexture(GL_TEXTURE_2D, staging);
-        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-        gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        if (stagingTexture == 0)
+        {
+            gl->glGenTextures(1, &stagingTexture);
+            gl->glBindTexture(GL_TEXTURE_2D, stagingTexture);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+        }
+        gl->glBindTexture(GL_TEXTURE_2D, stagingTexture);
         gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
         gl->glPixelStorei(kGlUnpackRowLength, rowLength);
-        gl->glTexImage2D(
-            GL_TEXTURE_2D, 0, GL_RGBA8, rows.width(), rows.height(), 0, GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
+        if (stagingW != pixels.width() || stagingH != pixels.height())
+        {
+            gl->glTexImage2D(GL_TEXTURE_2D,
+                             0,
+                             GL_RGBA8,
+                             pixels.width(),
+                             pixels.height(),
+                             0,
+                             GL_RGBA,
+                             GL_UNSIGNED_BYTE,
+                             pixels.constBits());
+            stagingW = pixels.width();
+            stagingH = pixels.height();
+        }
+        else
+        {
+            gl->glTexSubImage2D(
+                GL_TEXTURE_2D, 0, 0, 0, pixels.width(), pixels.height(), GL_RGBA, GL_UNSIGNED_BYTE, pixels.constBits());
+        }
         gl->glPixelStorei(kGlUnpackRowLength, 0);
 
-        gl->glGenFramebuffers(1, &drawFbo);
+        if (drawFbo == 0)
+            gl->glGenFramebuffers(1, &drawFbo);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, drawFbo);
         gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, images[index].image, 0);
         const bool drawOk = gl->glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
-        if (drawOk && drawStaging(gl, staging, swapW, swapH))
+        if (drawOk && drawStaging(gl, stagingTexture, swapW, swapH))
             wrote = true;
         else
         {
+            // OpenGL stores row 0 at the bottom. The grab is top-down, and
+            // WiVRn flips a GL layer again on the way to the headset, so flip
+            // here and the two inversions leave the window upright.
+            const QImage rows = opaqueCopy(pixels).flipped(Qt::Vertical);
             gl->glBindTexture(GL_TEXTURE_2D, images[index].image);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             gl->glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
-            gl->glPixelStorei(kGlUnpackRowLength, rowLength);
+            gl->glPixelStorei(kGlUnpackRowLength, static_cast<int>(rows.bytesPerLine() / 4));
             gl->glTexSubImage2D(
                 GL_TEXTURE_2D, 0, 0, 0, rows.width(), rows.height(), GL_RGBA, GL_UNSIGNED_BYTE, rows.constBits());
             gl->glPixelStorei(kGlUnpackRowLength, 0);
             wrote = true;
         }
-        // Finish while the staging texture still exists, then drop it.
-        gl->glFinish();
+        // Let go of the swapchain image so a destroyed swapchain is not kept
+        // alive by this framebuffer. Finish before the image is released:
+        // not every runtime fences the app's GL work, and uploads only happen
+        // when the window changed, so the wait costs little.
+        gl->glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
         gl->glBindFramebuffer(GL_FRAMEBUFFER, 0);
-        gl->glDeleteFramebuffers(1, &drawFbo);
-        gl->glDeleteTextures(1, &staging);
+        gl->glFinish();
         if (const GLenum err = gl->glGetError(); err != GL_NO_ERROR)
         {
             wrote = false;
@@ -1079,7 +1170,7 @@ struct OpenXrLoop
         XrSwapchainImageReleaseInfo release{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
         api.xrReleaseSwapchainImage(swapchain, &release);
         imageAcquired = false;
-        return wrote;
+        return wrote ? Upload::Written : Upload::Rejected;
     }
 
     // WiVRn draws its own controller rays only while its menu is up. A streamed
@@ -1339,6 +1430,13 @@ struct OpenXrLoop
             api.xrEndSession(session);
             break;
         case XR_SESSION_STATE_EXITING:
+            // The runtime wants this session gone for good, e.g. Kaon was
+            // closed from its in-headset menu. Coming straight back would
+            // undo that.
+            sessionRunning = false;
+            exitRequested = true;
+            runtimeLost = true;
+            break;
         case XR_SESSION_STATE_LOSS_PENDING:
             sessionRunning = false;
             runtimeLost = true;
@@ -1351,8 +1449,21 @@ struct OpenXrLoop
     bool pollEvents()
     {
         XrEventDataBuffer event{XR_TYPE_EVENT_DATA_BUFFER};
-        while (api.xrPollEvent(instance, &event) == XR_SUCCESS)
+        for (;;)
         {
+            const XrResult polled = api.xrPollEvent(instance, &event);
+            if (polled == XR_EVENT_UNAVAILABLE)
+                break;
+            if (XR_FAILED(polled))
+            {
+                // XR_ERROR_INSTANCE_LOST and friends: nothing on this
+                // instance works any more. An idle session would otherwise
+                // keep polling it forever without ever reporting the loss.
+                qCWarning(OpenXrLog) << "The OpenXR runtime stopped answering (" << resultString(polled) << ")";
+                sessionRunning = false;
+                runtimeLost = true;
+                break;
+            }
             if (event.type == XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED)
             {
                 const auto *changed = reinterpret_cast<const XrEventDataSessionStateChanged *>(&event);
@@ -1442,8 +1553,9 @@ struct OpenXrLoop
         }
         if (!sessionRunning)
         {
+            self->setRendering(false);
             releasePointer();
-            QThread::msleep(10);
+            QThread::msleep(kIdlePollMs);
             return true;
         }
 
@@ -1461,16 +1573,23 @@ struct OpenXrLoop
         XrCompositionLayerQuad beamLayer[2];
         const XrCompositionLayerBaseHeader *layers[3];
         uint32_t layerCount = 0;
-        if (!frameState.shouldRender || self->m_stop)
+        const bool render = frameState.shouldRender && !self->m_stop;
+        // The window is only grabbed while the panel can be seen.
+        self->setRendering(render);
+        if (!render)
             releasePointer();
-        if (frameState.shouldRender && !self->m_stop)
+        if (render)
         {
             QImage grabbed;
             QSize grabbedWindow;
-            if (self->m_frame->take(&grabbed, &grabbedWindow))
+            quint64 serial = 0;
+            if (self->m_frame->peek(&grabbed, &grabbedWindow, &serial))
             {
-                if (upload(gl, grabbed))
+                if (const auto result = upload(gl, grabbed); result == Upload::Rejected)
+                    self->m_frame->delivered(serial);
+                else if (result == Upload::Written)
                 {
+                    self->m_frame->delivered(serial);
                     imageW = grabbed.width();
                     imageH = grabbed.height();
                     windowSize = grabbedWindow;
@@ -1535,6 +1654,14 @@ struct OpenXrLoop
         if (stagingVao != 0 && gl != nullptr)
             gl->glDeleteVertexArrays(1, &stagingVao);
         stagingVao = 0;
+        if (stagingTexture != 0 && gl != nullptr)
+            gl->glDeleteTextures(1, &stagingTexture);
+        stagingTexture = 0;
+        stagingW = 0;
+        stagingH = 0;
+        if (drawFbo != 0 && gl != nullptr)
+            gl->glDeleteFramebuffers(1, &drawFbo);
+        drawFbo = 0;
 
         destroySwapchain();
         if (raySwapchain != XR_NULL_HANDLE && api.xrDestroySwapchain != nullptr)
@@ -1586,7 +1713,7 @@ OpenXrSession::OpenXrSession(VrOverlay *overlay)
 
 OpenXrSession::~OpenXrSession()
 {
-    stop();
+    stopAndWait(3000);
 }
 
 bool OpenXrSession::loaderPresent()
@@ -1603,17 +1730,20 @@ bool OpenXrSession::loaderPresent()
     return present;
 }
 
-void OpenXrSession::start(quint64 generation)
+bool OpenXrSession::start(quint64 generation)
 {
-    stop();
+    // The old thread still reads the state set up below; the caller tries
+    // again once it is gone.
     if (m_thread != nullptr)
     {
-        emit failed("The previous OpenXR session is still closing."_L1, generation);
-        return;
+        stop();
+        return false;
     }
     m_stop = false;
     m_acceptInput = false;
+    m_rendering = false;
     m_generation = generation;
+    m_frame->clear();
     m_waylandDisplay = nullptr;
     m_x11Display = nullptr;
 #if QT_CONFIG(wayland)
@@ -1633,13 +1763,25 @@ void OpenXrSession::start(quint64 generation)
     }
     if (!m_surface->isValid())
     {
-        emit failed("Could not create an OpenGL surface for OpenXR."_L1, generation);
-        return;
+        emit failed("Could not create an OpenGL surface for OpenXR."_L1, false, generation);
+        return true;
     }
 
     m_thread = QThread::create([this] { run(); });
     m_thread->setObjectName("openxr"_L1);
+    // A runtime can take its time to let go of a session (or hang in
+    // xrCreateInstance), so nothing waits for the thread; it is reaped here
+    // once it is done. finished is emitted just before the thread exits,
+    // hence the wait, which returns at once.
+    connect(m_thread, &QThread::finished, this, [this, thread = QPointer<QThread>{m_thread}] {
+        if (thread == nullptr || thread != m_thread)
+            return;
+        m_thread->wait();
+        delete m_thread;
+        m_thread = nullptr;
+    });
     m_thread->start();
+    return true;
 }
 
 void OpenXrSession::stop()
@@ -1651,9 +1793,15 @@ void OpenXrSession::stop()
         if (m_requestExit)
             m_requestExit();
     }
+    m_frame->clear();
+}
+
+void OpenXrSession::stopAndWait(int timeoutMs)
+{
+    stop();
     if (m_thread == nullptr)
         return;
-    if (m_thread->wait(3000))
+    if (m_thread->wait(timeoutMs))
     {
         delete m_thread;
         m_thread = nullptr;
@@ -1662,6 +1810,12 @@ void OpenXrSession::stop()
     {
         qCWarning(OpenXrLog) << "Timed out waiting for the OpenXR session thread to stop";
     }
+}
+
+void OpenXrSession::setRendering(bool rendering)
+{
+    if (m_rendering.exchange(rendering) != rendering)
+        emit renderingChanged(rendering, m_generation);
 }
 
 void OpenXrSession::submitFrame(const QImage &image, QSize windowSize)
@@ -1718,7 +1872,7 @@ void OpenXrSession::run()
     context->setFormat(m_surface->format());
     if (!context->create() || !context->makeCurrent(m_surface.get()))
     {
-        emit failed("Could not create an OpenGL context for OpenXR."_L1, generation);
+        emit failed("Could not create an OpenGL context for OpenXR."_L1, false, generation);
         return;
     }
 
@@ -1728,7 +1882,7 @@ void OpenXrSession::run()
     if (library == nullptr)
     {
         context->doneCurrent();
-        emit failed("The OpenXR loader (libopenxr_loader.so.1) was not found."_L1, generation);
+        emit failed("The OpenXR loader (libopenxr_loader.so.1) was not found."_L1, false, generation);
         return;
     }
 
@@ -1740,7 +1894,7 @@ void OpenXrSession::run()
         loop.shutdown();
         context->doneCurrent();
         dlclose(library);
-        emit failed(loop.error.isEmpty() ? "Could not start an OpenXR session."_L1 : loop.error, generation);
+        emit failed(loop.error.isEmpty() ? "Could not start an OpenXR session."_L1 : loop.error, loop.missing, generation);
         return;
     }
 
@@ -1766,6 +1920,7 @@ void OpenXrSession::run()
         }
     }
     m_acceptInput = false;
+    setRendering(false);
     {
         QMutexLocker lock{&m_exitMutex};
         m_requestExit = {};
@@ -1776,5 +1931,5 @@ void OpenXrSession::run()
     context->doneCurrent();
     dlclose(library);
     if (lost && !m_stop)
-        emit disconnected(generation);
+        emit disconnected(generation, loop.exitRequested);
 }

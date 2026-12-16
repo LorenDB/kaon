@@ -8,7 +8,9 @@
 #include <QCoreApplication>
 #include <QDateTime>
 #include <QDir>
+#include <QDirIterator>
 #include <QFile>
+#include <QFileInfo>
 #include <QFuture>
 #include <QGuiApplication>
 #include <QIcon>
@@ -25,6 +27,7 @@
 #include <QPixmap>
 #include <QQuickItem>
 #include <QQuickWindow>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
@@ -32,7 +35,9 @@
 #include <QWindow>
 #include <QtConcurrentRun>
 
+#include <algorithm>
 #include <chrono>
+#include <cstring>
 
 Q_LOGGING_CATEGORY(VrOverlayLog, "vr")
 
@@ -40,12 +45,25 @@ namespace
 {
     constexpr const char *AppKey = "dev.lorendb.kaon";
     constexpr const char *OverlayKey = "dev.lorendb.kaon.dashboard";
+    // SteamVR's overlay events are drained this often while the dashboard is
+    // open; laser input comes through them.
     constexpr int EventIntervalMs = 20;
-    constexpr int FrameIntervalMs = 200;
+    // With the dashboard closed the queue only has to notice it opening (or
+    // SteamVR quitting).
+    constexpr int HiddenEventIntervalMs = 100;
+    // Disconnected, the timer only checks whether a reconnect is due.
+    constexpr int IdleEventIntervalMs = 1000;
+    // At most this often while the window keeps rendering (an animation, a
+    // progress bar). A lone change goes up at once.
+    constexpr qint64 FrameIntervalMs = 200;
     // Right after VR input the window is usually animating (a wheel flick, a
     // page fade), which the idle rate would show as a slideshow.
-    constexpr int BoostIntervalMs = 33;
+    constexpr qint64 BoostIntervalMs = 33;
     constexpr qint64 BoostMs = 1000;
+#if defined(KAON_OPENXR)
+    // Quitting waits this long at most for the OpenXR session to close.
+    constexpr int QuitWaitMs = 3000;
+#endif
     // Wheel angle per VR scroll notch. A desktop notch is 120, which felt slow
     // in VR; 180 scrolls a held stick about a third faster (around 1060 px/s
     // at SteamVR's ~17 notches a second). Flickable caps flick velocity, so
@@ -73,6 +91,62 @@ namespace
         return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
             .count();
     }
+
+#if defined(KAON_OPENXR)
+    QByteArray processName(qint64 pid)
+    {
+        QFile comm{"/proc/"_L1 + QString::number(pid) + "/comm"_L1};
+        if (!comm.open(QIODevice::ReadOnly))
+            return {};
+        return comm.readAll().trimmed();
+    }
+
+    // Pids of running processes whose command name passes the filter. A
+    // sandboxed Kaon only sees its own processes, so an empty answer means
+    // "unknown" as much as "not running".
+    template<typename Filter>
+    QList<qint64> processesWhere(Filter filter)
+    {
+        QList<qint64> pids;
+        QDirIterator it{"/proc"_L1, QDir::Dirs | QDir::NoDotAndDotDot};
+        while (it.hasNext())
+        {
+            it.next();
+            bool numeric = false;
+            const qint64 pid = it.fileName().toLongLong(&numeric);
+            if (numeric && filter(processName(pid)))
+                pids << pid;
+        }
+        return pids;
+    }
+
+    // The services behind WiVRn and Monado sessions.
+    bool isOpenXrService(const QByteArray &name)
+    {
+        return name == "wivrn-server" || name == "monado-service";
+    }
+
+    // SteamVR's server. While it runs, its dashboard is where the user is.
+    bool steamVrRunning()
+    {
+        return !processesWhere([](const QByteArray &name) { return name == "vrserver"; }).isEmpty();
+    }
+
+    // Inside a Flatpak or Snap sandbox /proc only lists the sandbox, so a
+    // missing vrserver proves nothing there.
+    bool hostProcessesVisible()
+    {
+        return !QFileInfo::exists("/.flatpak-info"_L1) && qEnvironmentVariableIsEmpty("SNAP");
+    }
+
+    // Only a real SteamVR has a dashboard to join. An OpenVR runtime that is
+    // a translation layer (xrizer, OpenComposite) runs on top of the OpenXR
+    // runtime instead, so it is not worth a try of its own.
+    bool isSteamVrInstall(const QString &runtimeDir)
+    {
+        return !runtimeDir.isEmpty() && QFileInfo::exists(runtimeDir + "/bin/linux64/vrserver"_L1);
+    }
+#endif
 } // namespace
 
 VrOverlay::VrOverlay(QObject *parent)
@@ -88,6 +162,7 @@ VrOverlay::VrOverlay(QObject *parent)
     connect(m_openXr.get(), &OpenXrSession::connected, this, &VrOverlay::onOpenXrConnected);
     connect(m_openXr.get(), &OpenXrSession::failed, this, &VrOverlay::onOpenXrFailed);
     connect(m_openXr.get(), &OpenXrSession::disconnected, this, &VrOverlay::onOpenXrLost);
+    connect(m_openXr.get(), &OpenXrSession::renderingChanged, this, &VrOverlay::onOpenXrRendering);
 #endif
 
     refreshAvailability();
@@ -99,14 +174,16 @@ VrOverlay::VrOverlay(QObject *parent)
         m_status = "Off."_L1;
 
     m_eventTimer = new QTimer{this};
-    m_eventTimer->setInterval(EventIntervalMs);
+    m_eventTimer->setInterval(IdleEventIntervalMs);
     connect(m_eventTimer, &QTimer::timeout, this, &VrOverlay::onEventTick);
 
+    // Started by the window rendering a frame, so an idle window costs no
+    // wakeups at all.
     m_frameTimer = new QTimer{this};
-    m_frameTimer->setInterval(FrameIntervalMs);
+    m_frameTimer->setSingleShot(true);
     connect(m_frameTimer, &QTimer::timeout, this, &VrOverlay::onFrameTick);
 
-    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &VrOverlay::shutdownVr);
+    connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, this, &VrOverlay::onAboutToQuit);
 
     if (m_enabled && m_available)
     {
@@ -114,7 +191,7 @@ VrOverlay::VrOverlay(QObject *parent)
         // is wanted, not just while connected. The first handshake waits for
         // the event loop (and the window) instead of racing app startup,
         // exactly like enabling the switch by hand later does.
-        m_eventTimer->start();
+        updateEventTimer();
         QTimer::singleShot(0, this, &VrOverlay::ensureConnected);
     }
 }
@@ -142,6 +219,7 @@ void VrOverlay::setEnabled(bool enabled)
     settings.beginGroup("vr"_L1);
     settings.setValue("enabled"_L1, enabled);
 
+    clearDismissal();
     if (enabled)
     {
         refreshAvailability();
@@ -153,7 +231,7 @@ void VrOverlay::setEnabled(bool enabled)
         }
         setStatus("Connecting to the headset."_L1);
         emit changed();
-        m_eventTimer->start();
+        updateEventTimer();
         ensureConnected();
     }
     else
@@ -207,6 +285,7 @@ void VrOverlay::showDashboard()
 #endif
     {
         m_showOnConnect = true;
+        clearDismissal();
         ensureConnected();
     }
 }
@@ -223,7 +302,9 @@ void VrOverlay::refresh()
     }
     if (m_enabled)
     {
-        m_eventTimer->start();
+        // Retry also brings back a panel that was closed from the headset.
+        clearDismissal();
+        updateEventTimer();
         if (!m_connected && !m_connecting && !m_settling)
         {
             // "Retry the connection" also re-registers the manifest, in case
@@ -239,7 +320,11 @@ void VrOverlay::refresh()
 void VrOverlay::refreshAvailability()
 {
 #if defined(KAON_OPENVR)
-    m_openVrInstalled = vr::VR_IsRuntimeInstalled();
+    // VR_IsRuntimeInstalled waits on the lock VR_Init holds for its whole
+    // handshake, which would freeze the UI until SteamVR answers. A handshake
+    // only starts when the runtime is installed, so the cached answer stands.
+    if (!m_openVrHandshake)
+        m_openVrInstalled = vr::VR_IsRuntimeInstalled();
 #else
     m_openVrInstalled = false;
 #endif
@@ -278,40 +363,84 @@ void VrOverlay::setStatus(const QString &status)
     emit changed();
 }
 
+VrOverlay::Backend VrOverlay::pickBackend()
+{
+    m_eitherRuntime = false;
+    m_openXrRuntimeName.clear();
+#if !defined(KAON_OPENXR)
+    return m_openVrInstalled ? Backend::OpenVr : Backend::None;
+#else
+    const auto env = VrEnvironment::detect();
+    if (!env.hasOpenXr || !OpenXrSession::loaderPresent())
+        return m_openVrInstalled ? Backend::OpenVr : Backend::None;
+    if (!m_openVrInstalled)
+        return Backend::OpenXr;
+    // SteamVR's OpenXR runtime has no overlay extension; its dashboard tab is
+    // the OpenVR path.
+    if (env.activeRuntimeName.contains("Steam"_L1, Qt::CaseInsensitive))
+        return Backend::OpenVr;
+    if (!isSteamVrInstall(env.openVrRuntimePath))
+        return Backend::OpenXr;
+
+    // Another runtime (WiVRn, Monado) is registered for OpenXR, yet SteamVR
+    // may be the one in use (a stale active_runtime.json link left behind by
+    // WiVRn, say). A running SteamVR goes first unless it just refused, and
+    // then the two take turns. Without SteamVR running an OpenVR probe could
+    // only fail, so the OpenXR runtime keeps its usual pace.
+    m_eitherRuntime = true;
+    m_openXrRuntimeName = env.activeRuntimeName;
+    if (hostProcessesVisible())
+    {
+        if (steamVrRunning() && (m_lastFailed != Backend::OpenVr || m_steamVrWasDown))
+            return Backend::OpenVr;
+        return Backend::OpenXr;
+    }
+    // Sandboxed: no telling which one is up, so attempts alternate.
+    return m_lastFailed == Backend::OpenXr ? Backend::OpenVr : Backend::OpenXr;
+#endif
+}
+
+QString VrOverlay::waitingForEitherStatus() const
+{
+    const QString other = m_openXrRuntimeName.isEmpty() ? "the OpenXR runtime"_L1 : m_openXrRuntimeName;
+    return "Waiting for SteamVR or %1 to start. Kaon attaches to whichever comes up."_L1.arg(other);
+}
+
 void VrOverlay::ensureConnected()
 {
-    if (m_connected || m_connecting || m_settling || !m_enabled)
+    if (m_connected || m_connecting || m_settling || m_dismissed || !m_enabled)
         return;
     refreshAvailability();
 
-    const auto env = VrEnvironment::detect();
-#if !defined(KAON_OPENXR)
-    Q_UNUSED(env);
-#endif
+    const Backend backend = pickBackend();
 #if defined(KAON_OPENXR)
-    const bool steamRuntime = env.activeRuntimeName.contains("Steam"_L1, Qt::CaseInsensitive);
-    // SteamVR's OpenXR runtime has no overlay extension; its dashboard tab is
-    // the OpenVR path below. Anything else (WiVRn, Monado) gets an OpenXR
-    // session, overlay when the runtime allows it.
-    if (env.hasOpenXr && OpenXrSession::loaderPresent() && (!steamRuntime || !m_openVrInstalled))
+    if (backend == Backend::OpenXr)
     {
         beginOpenXr();
         return;
     }
 #endif
+    m_lastAttemptMs = QDateTime::currentMSecsSinceEpoch();
 #if !defined(KAON_OPENVR)
-    Q_UNUSED(env);
+    Q_UNUSED(backend);
     setStatus(unavailableStatus());
     return;
 #else
-    if (!m_openVrInstalled)
+    if (backend != Backend::OpenVr)
     {
         setStatus(unavailableStatus());
         return;
     }
+    // Checked before the handshake: a second Kaon would otherwise go through
+    // a full VR_Init and VR_Shutdown with SteamVR on every retry.
+    if (!takeOverlayLock())
+    {
+        ++m_failCount;
+        return;
+    }
 
     m_connecting = true;
-    m_lastAttemptMs = QDateTime::currentMSecsSinceEpoch();
+    m_openVrHandshake = true;
 
     // VR_Init blocks while SteamVR starts, which can take a while, so it runs
     // off the UI thread. The interface pointers are used back on it. The
@@ -348,14 +477,20 @@ void VrOverlay::onServerDown(int error, quint64 generation)
 {
     // Completion path like onConnected: only these clear the in-flight flag.
     m_connecting = false;
+    m_openVrHandshake = false;
     if (generation != m_initGeneration)
         return;
+    m_overlayLock.reset();
     ++m_failCount;
+    m_lastFailed = Backend::OpenVr;
+    m_openVrFailedBefore = true;
+    m_steamVrWasDown = error == vr::VRInitError_Init_NoServerForBackgroundApp;
     const auto code = static_cast<vr::HmdError>(error);
-    if (error == vr::VRInitError_Init_NoServerForBackgroundApp)
+    if (m_steamVrWasDown)
     {
         qCDebug(VrOverlayLog) << "SteamVR is not running; waiting for it";
-        setStatus("Waiting for SteamVR to start. Start it from Steam; the tab appears on its own."_L1);
+        setStatus(m_eitherRuntime ? waitingForEitherStatus() :
+                                    "Waiting for SteamVR to start. Start it from Steam; the tab appears on its own."_L1);
     }
     else
     {
@@ -370,6 +505,7 @@ void VrOverlay::onConnected(void *system, int error, quint64 generation, qint64 
     // Only onConnected clears this, so at most one handshake is ever in
     // flight, even if a shutdown (which bumps the generation) lands mid-way.
     m_connecting = false;
+    m_openVrHandshake = false;
     if (generation != m_initGeneration)
     {
         // Shut down (or disabled) while the handshake was in flight. Balance
@@ -381,17 +517,18 @@ void VrOverlay::onConnected(void *system, int error, quint64 generation, qint64 
     }
     if (error != vr::VRInitError_None || system == nullptr)
     {
+        m_overlayLock.reset();
         ++m_failCount;
+        m_lastFailed = Backend::OpenVr;
+        m_openVrFailedBefore = true;
+        m_steamVrWasDown = false;
         qCWarning(VrOverlayLog) << "VR_Init failed:"
                                 << vr::VR_GetVRInitErrorAsEnglishDescription(static_cast<vr::HmdError>(error));
         setStatus("Could not reach SteamVR (%1). It will retry while this stays on."_L1.arg(
             QString::fromUtf8(vr::VR_GetVRInitErrorAsEnglishDescription(static_cast<vr::HmdError>(error)))));
         return;
     }
-    const int failuresBefore = m_failCount;
-    m_failCount = 0;
-
-    if (failuresBefore > 0 || elapsedMs > SlowHandshakeMs)
+    if (m_openVrFailedBefore || elapsedMs > SlowHandshakeMs)
     {
         // SteamVR just finished booting; registering overlays into a
         // half-initialized dashboard wedges it (e.g. the system button stops
@@ -413,16 +550,10 @@ void VrOverlay::onConnected(void *system, int error, quint64 generation, qint64 
 
 void VrOverlay::finishConnect()
 {
-    // The lock lives here (not in onConnected) so there is exactly one owner
-    // check per connection, however it got here.
+    // The overlay lock was taken before the handshake started.
     if (!m_enabled)
     {
         shutdownVr();
-        return;
-    }
-    if (!takeOverlayLock())
-    {
-        vr::VR_Shutdown();
         return;
     }
 
@@ -431,6 +562,11 @@ void VrOverlay::finishConnect()
     {
         m_overlayLock.reset();
         vr::VR_Shutdown();
+        ++m_failCount;
+        m_lastFailed = Backend::OpenVr;
+        // SteamVR answered, so it is up now. Left set, this would keep pickBackend() on OpenVR and the OpenXR runtime
+        // would never get a turn.
+        m_steamVrWasDown = false;
         return;
     }
 
@@ -442,10 +578,13 @@ void VrOverlay::finishConnect()
                                     << vr::VRApplications()->GetApplicationsErrorNameFromEnum(launchError);
     }
 
+    m_failCount = 0;
+    m_lastFailed = Backend::None;
+    m_openVrFailedBefore = false;
+    m_steamVrWasDown = false;
     m_connected = true;
     m_backend = Backend::OpenVr;
-    m_eventTimer->start();
-    m_frameTimer->start();
+    updateEventTimer();
     setStatus("Kaon has a tab in the SteamVR dashboard."_L1);
 
     if (m_showOnConnect)
@@ -456,6 +595,7 @@ void VrOverlay::finishConnect()
     }
     // A reconnect must repaint even when the window looks exactly like the
     // last uploaded frame: the new overlay starts out blank.
+    watchWindow(overlayWindow());
     pushFrame(true);
 }
 #endif
@@ -591,17 +731,30 @@ void VrOverlay::updateMouseScale()
 #if defined(KAON_OPENXR)
 void VrOverlay::beginOpenXr()
 {
-    m_connecting = true;
-    m_backend = Backend::OpenXr;
+    // The last session's thread is still letting go of the runtime. Nothing
+    // waits for it; the next tick tries again.
+    if (m_openXr->busy())
+    {
+        m_openXr->stop();
+        setStatus("Waiting for the previous OpenXR session to close."_L1);
+        return;
+    }
     m_lastAttemptMs = QDateTime::currentMSecsSinceEpoch();
     if (!takeOverlayLock())
     {
-        m_connecting = false;
-        m_backend = Backend::None;
+        ++m_failCount;
         return;
     }
+    m_connecting = true;
+    m_backend = Backend::OpenXr;
     setStatus("Connecting to the OpenXR runtime."_L1);
-    m_openXr->start(m_initGeneration);
+    // A failure can be reported from inside start(), before it returns.
+    if (!m_openXr->start(m_initGeneration))
+    {
+        m_connecting = false;
+        m_backend = Backend::None;
+        m_overlayLock.reset();
+    }
 }
 
 void VrOverlay::onOpenXrConnected(bool overlaySession, quint64 generation)
@@ -612,31 +765,36 @@ void VrOverlay::onOpenXrConnected(bool overlaySession, quint64 generation)
     if (!m_enabled)
         return;
     m_failCount = 0;
+    m_lastFailed = Backend::None;
     m_connected = true;
     m_backend = Backend::OpenXr;
     m_showOnConnect = false;
-    m_eventTimer->start();
-    m_frameTimer->start();
+    updateEventTimer();
     setStatus(overlaySession ? "Kaon is floating in the headset, on top of other apps."_L1 :
                                "Kaon has the headset. This runtime has no overlay session, so it takes the view itself."_L1);
+    // Until the runtime shows the panel this only marks the window as due;
+    // onOpenXrRendering grabs it then.
+    watchWindow(overlayWindow());
     pushFrame(true);
     emit changed();
 }
 
-void VrOverlay::onOpenXrFailed(const QString &message, quint64 generation)
+void VrOverlay::onOpenXrFailed(const QString &message, bool runtimeMissing, quint64 generation)
 {
     if (generation != m_initGeneration)
         return;
     m_connecting = false;
     ++m_failCount;
+    m_lastFailed = Backend::OpenXr;
     m_overlayLock.reset();
     m_backend = Backend::None;
     m_connected = false;
-    setStatus(message);
+    setStatus(m_eitherRuntime && runtimeMissing ? waitingForEitherStatus() : message);
+    updateEventTimer();
     emit changed();
 }
 
-void VrOverlay::onOpenXrLost(quint64 generation)
+void VrOverlay::onOpenXrLost(quint64 generation, bool exitRequested)
 {
     if (generation != m_initGeneration)
         return;
@@ -646,14 +804,82 @@ void VrOverlay::onOpenXrLost(quint64 generation)
     m_dashboardVisible = false;
     m_backend = Backend::None;
     m_overlayLock.reset();
-    m_frameTimer->stop();
-    m_lastUploaded = {};
-    m_uploadWidth = 0;
-    m_uploadHeight = 0;
-    setStatus("The OpenXR runtime stopped. This will reconnect when it is back."_L1);
+    stopMirroring();
+    // Back after the usual pause, not on the next tick: a runtime on its way
+    // down would only be hit again.
+    m_lastAttemptMs = QDateTime::currentMSecsSinceEpoch();
+    m_lastFailed = Backend::None;
+    if (exitRequested)
+    {
+        // Closed from the headset (the runtime's own menu, say). Coming
+        // straight back would undo that, so stay out until Settings asks
+        // again, or until the runtime that closed it is gone.
+        m_dismissed = true;
+        m_dismissedBy = processesWhere(isOpenXrService);
+        qCInfo(VrOverlayLog) << "The OpenXR runtime closed the session; staying out of VR until asked again";
+        setStatus("Closed from inside the headset. Retry the connection to bring it back."_L1);
+    }
+    else
+    {
+        setStatus("The OpenXR runtime stopped. This will reconnect when it is back."_L1);
+    }
+    updateEventTimer();
     emit changed();
 }
+
+void VrOverlay::onOpenXrRendering(bool rendering, quint64 generation)
+{
+    if (generation != m_initGeneration || m_backend != Backend::OpenXr || !m_connected)
+        return;
+    // Shown again (or for the first time): catch up on what changed while
+    // grabs were held back.
+    if (rendering)
+        pushFrame();
+}
 #endif
+
+void VrOverlay::clearDismissal()
+{
+    m_dismissed = false;
+    m_dismissedBy.clear();
+}
+
+void VrOverlay::updateEventTimer()
+{
+    bool run = m_enabled;
+    int interval = IdleEventIntervalMs;
+    if (m_connected)
+    {
+        // The OpenXR session thread polls its own input; only SteamVR's
+        // overlay queue is drained here.
+        run = run && m_backend == Backend::OpenVr;
+        interval = m_dashboardVisible ? EventIntervalMs : HiddenEventIntervalMs;
+    }
+    else if (m_dismissed && m_dismissedBy.isEmpty())
+    {
+        // Nothing to watch for; only Settings brings the panel back.
+        run = false;
+    }
+    if (!run)
+    {
+        m_eventTimer->stop();
+        return;
+    }
+    if (m_eventTimer->interval() != interval)
+        m_eventTimer->setInterval(interval);
+    if (!m_eventTimer->isActive())
+        m_eventTimer->start();
+}
+
+void VrOverlay::onAboutToQuit()
+{
+    shutdownVr();
+#if defined(KAON_OPENXR)
+    // The one place that waits for the session thread, and only so long.
+    if (m_openXr != nullptr)
+        m_openXr->stopAndWait(QuitWaitMs);
+#endif
+}
 
 void VrOverlay::releaseMouseButtons()
 {
@@ -678,8 +904,11 @@ void VrOverlay::releaseMouseButtons()
 
 void VrOverlay::shutdownVr()
 {
+    // Disconnected now (or gone for good): the timer drops to the reconnect
+    // pace, or stops when the switch is off.
+    const auto timerUpdate = qScopeGuard([this] { updateEventTimer(); });
     releaseMouseButtons();
-    m_frameTimer->stop();
+    stopMirroring();
     m_showOnConnect = false;
     const bool wasConnected = m_connected;
     const bool wasDashboardVisible = m_dashboardVisible;
@@ -691,11 +920,6 @@ void VrOverlay::shutdownVr()
     // This runs even when never connected so disabling mid-handshake cannot
     // connect behind the switch's back.
     ++m_initGeneration;
-    // The next overlay starts blank: forget what was uploaded so the first
-    // frame is always repainted instead of skipped as "unchanged".
-    m_lastUploaded = QImage();
-    m_uploadWidth = 0;
-    m_uploadHeight = 0;
     m_overlayLock.reset();
     // Hold off the reconnect timer a little; SteamVR may still be on its way
     // down (or up).
@@ -708,6 +932,8 @@ void VrOverlay::shutdownVr()
         m_connected = false;
         m_connecting = false;
         m_dashboardVisible = false;
+        // Does not wait: a slow runtime must not hold up the UI. A new
+        // session starts only once this one's thread is gone.
         if (m_openXr != nullptr)
             m_openXr->stop();
         if (wasConnected || wasDashboardVisible)
@@ -760,6 +986,22 @@ void VrOverlay::onEventTick()
         return;
     if (!m_connected)
     {
+#if defined(KAON_OPENXR)
+        if (m_dismissed)
+        {
+            // The runtime that closed the panel went away (or restarted);
+            // whatever comes up next gets Kaon back as usual.
+            if (std::any_of(m_dismissedBy.cbegin(), m_dismissedBy.cend(), [](qint64 pid) {
+                    return !isOpenXrService(processName(pid));
+                }))
+            {
+                clearDismissal();
+                m_lastAttemptMs = QDateTime::currentMSecsSinceEpoch();
+                setStatus("The OpenXR runtime stopped. This will reconnect when it is back."_L1);
+            }
+            return;
+        }
+#endif
         // SteamVR may start after Kaon (or fail transiently while starting);
         // keep trying with a backoff instead of giving up after one attempt.
         if (!m_connecting)
@@ -797,6 +1039,7 @@ void VrOverlay::onEventTick()
     if (visible != m_dashboardVisible)
     {
         m_dashboardVisible = visible;
+        updateEventTimer();
         emit changed();
         if (visible)
             pushFrame();
@@ -806,10 +1049,55 @@ void VrOverlay::onEventTick()
 
 void VrOverlay::onFrameTick()
 {
-    if (m_frameTimer->interval() != FrameIntervalMs && QDateTime::currentMSecsSinceEpoch() > m_boostUntil)
-        m_frameTimer->setInterval(FrameIntervalMs);
     if (m_enabled && m_connected)
         pushFrame();
+}
+
+void VrOverlay::watchWindow(QQuickWindow *window)
+{
+    if (window == m_watchedWindow)
+        return;
+    disconnect(m_frameSwapped);
+    m_watchedWindow = window;
+    m_windowDirty = true;
+    // Emitted from the render thread with the threaded loop, so this arrives
+    // queued. A grab renders without swapping, so it never triggers this.
+    if (window != nullptr)
+        m_frameSwapped = connect(window, &QQuickWindow::frameSwapped, this, &VrOverlay::onWindowFrame);
+}
+
+void VrOverlay::stopMirroring()
+{
+    m_frameTimer->stop();
+    disconnect(m_frameSwapped);
+    m_frameSwapped = {};
+    m_watchedWindow.clear();
+    // The next overlay starts blank: forget what was uploaded so the first
+    // frame is always repainted instead of skipped as "unchanged".
+    m_lastUploaded = QImage();
+    m_windowDirty = true;
+    m_uploadWidth = 0;
+    m_uploadHeight = 0;
+#if defined(KAON_OPENVR)
+    m_flipped = QImage();
+#endif
+}
+
+void VrOverlay::onWindowFrame()
+{
+    if (!m_connected)
+        return;
+    m_windowDirty = true;
+    scheduleFrame();
+}
+
+void VrOverlay::scheduleFrame()
+{
+    if (!m_enabled || !m_connected || m_frameTimer->isActive())
+        return;
+    const qint64 now = QDateTime::currentMSecsSinceEpoch();
+    const qint64 interval = now < m_boostUntil ? BoostIntervalMs : FrameIntervalMs;
+    m_frameTimer->start(static_cast<int>(std::clamp(m_lastGrabMs + interval - now, qint64{0}, interval)));
 }
 
 QImage VrOverlay::captureWindow()
@@ -817,11 +1105,19 @@ QImage VrOverlay::captureWindow()
     QQuickWindow *window = overlayWindow();
     if (window == nullptr || !window->isExposed() || window->width() <= 0)
         return {};
+    // Whatever the window renders after this point is news for next time.
+    watchWindow(window);
+    m_windowDirty = false;
+    m_lastGrabMs = QDateTime::currentMSecsSinceEpoch();
     QImage image = window->grabWindow();
     // A grab taken mid-render can come back empty; uploading it would blank
-    // the panel. The next tick tries again.
+    // the panel. Try again shortly.
     if (image.isNull() || isBlank(image))
+    {
+        m_windowDirty = true;
+        scheduleFrame();
         return {};
+    }
     if (image.width() > MaxUploadWidth)
         image = image.scaledToWidth(MaxUploadWidth, Qt::FastTransformation);
     if (image.format() != QImage::Format_RGBA8888)
@@ -832,10 +1128,16 @@ QImage VrOverlay::captureWindow()
 #if defined(KAON_OPENXR)
 void VrOverlay::pushOpenXrFrame(bool force)
 {
+    // Nobody can see the panel (headset asleep, runtime menu up). The window
+    // stays marked as changed, and onOpenXrRendering catches up later.
+    if (!m_openXr->rendering())
+        return;
     QQuickWindow *window = overlayWindow();
     QImage image = captureWindow();
     if (image.isNull() || window == nullptr)
         return;
+    // An identical frame is already in the headset, or still pending there:
+    // the session thread keeps a frame until its upload succeeds.
     if (!force && image == m_lastUploaded)
         return;
     m_uploadWidth = image.width();
@@ -885,7 +1187,6 @@ void VrOverlay::pointerButton(const QPointF &windowPos, bool down)
     event.setTimestamp(eventTimestamp());
     QCoreApplication::sendEvent(window, &event);
     boostFrames();
-    pushFrame();
 }
 
 void VrOverlay::pointerScroll(const QPointF &windowPos, float dx, float dy)
@@ -901,6 +1202,9 @@ void VrOverlay::pushFrame(bool force)
 {
     if (!m_enabled || !m_connected)
         return;
+    // Nothing rendered since the last grab: the headset already shows it.
+    if (!force && !m_windowDirty && !m_lastUploaded.isNull())
+        return;
 #if defined(KAON_OPENXR)
     if (m_backend == Backend::OpenXr)
     {
@@ -912,6 +1216,8 @@ void VrOverlay::pushFrame(bool force)
     auto *overlay = vr::VROverlay();
     if (overlay == nullptr || m_mainHandle == vr::k_ulOverlayHandleInvalid)
         return;
+    // Hidden: the window stays marked as changed, and the dashboard opening
+    // forces a fresh frame.
     if (!overlay->IsOverlayVisible(m_mainHandle) && !overlay->IsOverlayVisible(m_thumbHandle) && !m_dashboardVisible)
         return;
 
@@ -936,7 +1242,14 @@ void VrOverlay::pushFrame(bool force)
         return;
 
     if (uploadTexture(image))
+    {
         m_lastUploaded = image;
+    }
+    else
+    {
+        m_windowDirty = true;
+        scheduleFrame();
+    }
 #endif
 }
 
@@ -947,7 +1260,15 @@ bool VrOverlay::uploadTexture(const QImage &image)
         return false;
 
     // GL textures are bottom-up: SteamVR shows row 0 along the bottom edge.
-    const QImage rows = image.flipped(Qt::Vertical);
+    // The flipped copy goes into one buffer kept across frames rather than a
+    // fresh allocation the size of the window every time.
+    if (m_flipped.size() != image.size() || m_flipped.format() != image.format())
+        m_flipped = QImage{image.size(), image.format()};
+    const int height = image.height();
+    const auto lineBytes = static_cast<size_t>(image.bytesPerLine());
+    for (int y = 0; y < height; ++y)
+        std::memcpy(m_flipped.scanLine(height - 1 - y), image.constScanLine(y), lineBytes);
+    const QImage &rows = m_flipped;
     auto *gl = m_glContext->functions();
     gl->glBindTexture(GL_TEXTURE_2D, m_texture);
     if (rows.width() != m_textureWidth || rows.height() != m_textureHeight)
@@ -1076,11 +1397,13 @@ void VrOverlay::pollOverlay(vr::VROverlayHandle_t handle, bool thumbnail)
             break;
         case vr::VREvent_DashboardActivated:
             m_dashboardVisible = true;
+            updateEventTimer();
             emit changed();
             pushFrame(true);
             break;
         case vr::VREvent_DashboardDeactivated:
             m_dashboardVisible = false;
+            updateEventTimer();
             releaseMouseButtons();
             // The keyboard belongs to the tab; put it away with the dashboard
             // so the next click on a field reliably brings it back.
@@ -1154,10 +1477,9 @@ void VrOverlay::handleMouseButton(float x, float y, uint32_t button, bool down)
     QCoreApplication::sendEvent(window, &event);
     if (!down && qtButton == Qt::LeftButton)
         updateKeyboard(window);
-    // A click changes what is on screen; show it in VR without waiting for
-    // the next refresh tick.
+    // A click usually changes what is on screen; the frames it renders go up
+    // at the faster pace.
     boostFrames();
-    pushFrame();
 }
 #endif
 
@@ -1191,7 +1513,6 @@ void VrOverlay::handleScroll(float dx, float dy, float ageSeconds)
     event.setTimestamp(m_lastWheelTimestamp);
     QCoreApplication::sendEvent(window, &event);
     boostFrames();
-    pushFrame();
 }
 
 // Like a phone: clicking a text field brings up SteamVR's keyboard, and
@@ -1298,15 +1619,19 @@ void VrOverlay::handleKeyboardInput(const QByteArray &input)
         } while (!event.isAccepted() && item && (item = item->parentItem()) != nullptr);
     }
     boostFrames();
-    pushFrame();
 }
 #endif
 
 void VrOverlay::boostFrames()
 {
     m_boostUntil = QDateTime::currentMSecsSinceEpoch() + BoostMs;
-    if (m_frameTimer->interval() != BoostIntervalMs)
-        m_frameTimer->setInterval(BoostIntervalMs);
+    // A grab already waiting at the idle pace comes sooner. Without one, the
+    // next frame the window renders schedules it.
+    if (m_frameTimer->isActive() && m_frameTimer->remainingTime() > BoostIntervalMs)
+    {
+        m_frameTimer->stop();
+        scheduleFrame();
+    }
 }
 
 // The item that has, or would have, active focus. Qt Quick grants active

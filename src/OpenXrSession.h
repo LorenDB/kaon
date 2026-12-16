@@ -34,21 +34,35 @@ public:
     // True when the loader library can be dlopen'd. Does not contact a runtime.
     static bool loaderPresent();
 
-    void start(quint64 generation);
+    // False while the previous session's thread is still winding down; try
+    // again later.
+    bool start(quint64 generation);
+    // Asks the session thread to finish and returns at once. The thread is
+    // cleaned up when it signals that it is done.
     void stop();
+    // stop(), then waits at most timeoutMs for the thread. Only for quitting.
+    void stopAndWait(int timeoutMs);
+    bool busy() const { return m_thread != nullptr; }
+    // The runtime shows the panel right now. Grabs are wasted otherwise.
+    bool rendering() const { return m_rendering; }
 
     // Latest window grab, top-down RGBA8888. Copied off for the session thread.
     void submitFrame(const QImage &image, QSize windowSize);
 
 signals:
     void connected(bool overlaySession, quint64 generation);
-    void failed(const QString &message, quint64 generation);
-    void disconnected(quint64 generation);
+    // runtimeMissing: the runtime is not running (as opposed to refusing).
+    void failed(const QString &message, bool runtimeMissing, quint64 generation);
+    // exitRequested: the runtime asked the session to end (closed from the
+    // headset), rather than going away.
+    void disconnected(quint64 generation, bool exitRequested);
+    void renderingChanged(bool rendering, quint64 generation);
 
 private:
-    friend class OpenXrLoop;
+    friend struct OpenXrLoop;
 
     void run();
+    void setRendering(bool rendering);
     void queueMove(QPointF pos);
     void queueButton(QPointF pos, bool down);
     void queueScroll(QPointF pos, float dx, float dy);
@@ -62,6 +76,7 @@ private:
 
     std::atomic<bool> m_stop{false};
     std::atomic<bool> m_acceptInput{false};
+    std::atomic<bool> m_rendering{false};
     QMutex m_exitMutex;
     std::function<void()> m_requestExit;
     quint64 m_generation = 0;
