@@ -5,7 +5,6 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
-#include <QSet>
 #include <QSettings>
 #include <QTemporaryDir>
 
@@ -13,6 +12,30 @@
 #include "Portal1VRInstall.h"
 
 Q_LOGGING_CATEGORY(P1VRLog, "portal1vr")
+
+namespace
+{
+    // settings is already in this game's group
+    Portal1VRRecord loadRecord(const QSettings &settings)
+    {
+        return {settings.value("installedFiles"_L1).toStringList(),
+                settings.value("backedUpFiles"_L1).toStringList(),
+                settings.value("retiredContent"_L1).toStringList()};
+    }
+
+    void saveRecord(QSettings &settings, const Portal1VRRecord &record)
+    {
+        const auto store = [&settings](const QString &key, const QStringList &value) {
+            if (value.isEmpty())
+                settings.remove(key);
+            else
+                settings.setValue(key, value);
+        };
+        store("installedFiles"_L1, record.installedFiles);
+        store("backedUpFiles"_L1, record.backedUpFiles);
+        store("retiredContent"_L1, record.retiredContent);
+    }
+} // namespace
 
 Portal1VR *Portal1VR::instance()
 {
@@ -159,25 +182,40 @@ void Portal1VR::installModImpl(Game *game, const Game::LaunchOption &exe)
         return;
     }
 
-    QStringList installed;
-    if (!installPortal1VRPackage(QFileInfo{exe.executable}.absolutePath(), extracted.path(), installed, error))
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    auto record = loadRecord(settings);
+    if (!installPortal1VRPackage(QFileInfo{exe.executable}.absolutePath(), extracted.path(), record, error))
     {
         fail(error.isEmpty() ? "Couldn't install Portal 1 VR."_L1 : error);
         return;
     }
+    saveRecord(settings, record);
+
+    Mod::installModImpl(game, exe);
+}
+
+void Portal1VR::uninstallMod(Game *game)
+{
+    if (!game)
+        return;
 
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
-    QSet<QString> tracked{installed.cbegin(), installed.cend()};
-    for (const auto &old : settings.value("installedFiles"_L1).toStringList())
+    auto record = loadRecord(settings);
+    QString failed;
+    const bool ok = uninstallPortal1VRPackage(game->installDir(), record, failed);
+    // A file still in use has to stay on the list. Forgetting it leaves the mod installed with nothing to remove.
+    saveRecord(settings, record);
+    if (!ok)
     {
-        if (!old.isEmpty())
-            tracked.insert(old);
+        failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{failed}.fileName()));
+        return;
     }
-    settings.setValue("installedFiles"_L1, QStringList{tracked.cbegin(), tracked.cend()});
 
-    Mod::installModImpl(game, exe);
+    Mod::uninstallMod(game);
 }
 
 Portal1VR::Portal1VR(QObject *parent)

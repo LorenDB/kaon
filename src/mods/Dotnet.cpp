@@ -6,6 +6,7 @@
 #include <QFileInfo>
 #include <QLoggingCategory>
 #include <QPointer>
+#include <QSettings>
 #include <QStandardPaths>
 
 #include "Aptabase.h"
@@ -40,6 +41,44 @@ namespace
     {
         if (QDir d{path}; d.exists() && d.isEmpty())
             d.removeRecursively();
+    }
+
+    // The folders 6.0.36 adds below dotnetDir(), next to any other versions there, and the host files they share
+    const QStringList runtimeFolders{
+        "host/fxr/6.0.36"_L1, "shared/Microsoft.NETCore.App/6.0.36"_L1, "shared/Microsoft.WindowsDesktop.App/6.0.36"_L1};
+    const QStringList hostFiles{"dotnet.exe"_L1, "LICENSE.txt"_L1, "ThirdPartyNotices.txt"_L1};
+
+    struct KaonRuntime
+    {
+        bool installed = false;
+        // Absolute paths of the runtimeFolders Kaon put there. One that was already there isn't Kaon's to remove.
+        QStringList folders;
+        // Kaon put dotnet.exe there too
+        bool host = false;
+    };
+
+    // What Kaon put in the game's prefix, from its record in the dotnet group
+    KaonRuntime kaonRuntime(const QSettings &settings, const QString &base)
+    {
+        if (settings.contains("installedRuntime"_L1))
+            return {true, settings.value("installedFolders"_L1).toStringList(), settings.value("installedHost"_L1).toBool()};
+        // Kaon used to record only installedVersion, and back then put all of 6.0.36 there
+        if (settings.value("installedVersion"_L1).toLongLong() == 0)
+            return {};
+        KaonRuntime legacy{true, {}, true};
+        for (const auto &folder : runtimeFolders)
+            legacy.folders << base + '/'_L1 + folder;
+        return legacy;
+    }
+
+    // Folders below base, deepest first, then base itself, once they are empty
+    void removeEmptyFolders(const QString &base)
+    {
+        removeIfEmpty(base + "/shared/Microsoft.WindowsDesktop.App"_L1);
+        removeIfEmpty(base + "/shared/Microsoft.NETCore.App"_L1);
+        removeIfEmpty(base + "/shared"_L1);
+        removeIfEmpty(base + "/host/fxr"_L1);
+        removeIfEmpty(base + "/host"_L1);
     }
 } // namespace
 
@@ -139,7 +178,8 @@ void Dotnet::downloadRelease(ModRelease *)
 
 void Dotnet::deleteRelease(ModRelease *release)
 {
-    if (!release->downloaded())
+    // A confirmation dialog can outlive the release it asked about
+    if (!release || !release->downloaded())
         return;
     // Remove both archives unconditionally so a missing or locked first file does not leave the second behind.
     QFile::remove(m_runtimeZip);
@@ -149,27 +189,61 @@ void Dotnet::deleteRelease(ModRelease *release)
 
 void Dotnet::uninstallMod(Game *game)
 {
-    if (game && game->hasValidWine())
+    if (!game)
+        return;
+
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(game->settingsId());
+    const auto forget = [&settings] {
+        settings.remove("installedRuntime"_L1);
+        settings.remove("installedFolders"_L1);
+        settings.remove("installedHost"_L1);
+    };
+    if (!game->hasValidWine())
     {
-        const auto base = dotnetDir(game);
-        QDir{base + "/shared/Microsoft.WindowsDesktop.App/6.0.36"_L1}.removeRecursively();
-        QDir{base + "/shared/Microsoft.NETCore.App/6.0.36"_L1}.removeRecursively();
-        QDir{base + "/host/fxr/6.0.36"_L1}.removeRecursively();
-        removeIfEmpty(base + "/shared/Microsoft.WindowsDesktop.App"_L1);
-        removeIfEmpty(base + "/shared/Microsoft.NETCore.App"_L1);
-        removeIfEmpty(base + "/shared"_L1);
-        removeIfEmpty(base + "/host/fxr"_L1);
-        removeIfEmpty(base + "/host"_L1);
-        if (!QDir{base + "/shared"_L1}.exists() && !QDir{base + "/host"_L1}.exists())
-        {
-            // We laid down the only version; take the muxer with us. If something
-            // else lives here, leave it alone.
-            QFile::remove(base + "/dotnet.exe"_L1);
-            QFile::remove(base + "/LICENSE.txt"_L1);
-            QFile::remove(base + "/ThirdPartyNotices.txt"_L1);
-            removeIfEmpty(base);
-        }
+        forget();
+        Mod::uninstallMod(game);
+        return;
     }
+
+    const auto base = dotnetDir(game);
+    const auto kaon = kaonRuntime(settings, base);
+    // Something else put this runtime there, protontricks for one, and something else may still need it
+    if (kaon.folders.isEmpty())
+    {
+        forget();
+        if (kaon.installed)
+            Mod::uninstallMod(game);
+        failUninstall("Kaon didn't put the .NET runtime in %1's prefix, so it left it there. Remove it the same way it "
+                      "was installed."_L1.arg(game->name()));
+        return;
+    }
+
+    QStringList left;
+    for (const auto &folder : kaon.folders)
+        if (!QDir{folder}.removeRecursively() && QFileInfo::exists(folder))
+            left << folder;
+    if (!left.isEmpty())
+    {
+        // Still Kaon's, so it stays on the list for the next try. A record from before installedRuntime retries all of
+        // 6.0.36 anyway.
+        if (settings.contains("installedRuntime"_L1))
+            settings.setValue("installedFolders"_L1, left);
+        failUninstall(
+            "Couldn't remove all of the .NET runtime from %1's prefix. Quit the game and try again."_L1.arg(game->name()));
+        return;
+    }
+    removeEmptyFolders(base);
+    if (kaon.host && !QDir{base + "/shared"_L1}.exists() && !QDir{base + "/host"_L1}.exists())
+    {
+        // We laid down the only version; take the muxer with us. If something
+        // else lives here, leave it alone.
+        for (const auto &file : hostFiles)
+            QFile::remove(base + '/'_L1 + file);
+        removeIfEmpty(base);
+    }
+    forget();
     Mod::uninstallMod(game);
 }
 
@@ -198,6 +272,14 @@ void Dotnet::installModImpl(Game *game, const Game::LaunchOption &exe)
     if (isBusyForGame(game))
         return;
 
+    // Only what isn't there yet is Kaon's to take away again
+    const auto base = dotnetDir(game);
+    QStringList added;
+    for (const auto &folder : runtimeFolders)
+        if (!QFileInfo::exists(base + '/'_L1 + folder))
+            added << base + '/'_L1 + folder;
+    const bool addedHost = !QFileInfo::exists(base + "/dotnet.exe"_L1);
+
     // Two big archives. Unpacking them on the UI thread froze the window for seconds.
     const auto store = static_cast<int>(game->store());
     const auto settingsId = game->settingsId();
@@ -205,19 +287,41 @@ void Dotnet::installModImpl(Game *game, const Game::LaunchOption &exe)
     setBusyForGame(game, true);
     runInBackground(
         this,
-        [runtime = m_runtimeZip, desktop = m_desktopZip, target = dotnetDir(game)] {
+        [runtime = m_runtimeZip, desktop = m_desktopZip, base, added, addedHost] {
             QString error;
-            if (!Archive::extract(runtime, target, &error) || !Archive::extract(desktop, target, &error))
-                return error;
-            return QString{};
+            if (Archive::extract(runtime, base, &error) && Archive::extract(desktop, base, &error))
+                return QString{};
+            // Half a runtime that nothing records would read as installed later
+            for (const auto &folder : added)
+                QDir{folder}.removeRecursively();
+            removeEmptyFolders(base);
+            if (addedHost && !QDir{base + "/shared"_L1}.exists() && !QDir{base + "/host"_L1}.exists())
+            {
+                for (const auto &file : hostFiles)
+                    QFile::remove(base + '/'_L1 + file);
+                removeIfEmpty(base);
+            }
+            return error;
         },
-        [this, guard, store, settingsId, exe](const QString &error) {
+        [this, guard, store, settingsId, exe, base, added, addedHost](const QString &error) {
             setBusyForGame(store, settingsId, false);
             if (!error.isEmpty())
             {
                 fail(error);
                 return;
             }
+            // What Kaon put there, with what an earlier install did
+            QSettings settings;
+            settings.beginGroup(settingsGroup());
+            settings.beginGroup(settingsId);
+            auto kaon = kaonRuntime(settings, base);
+            for (const auto &folder : added)
+                if (!kaon.folders.contains(folder))
+                    kaon.folders << folder;
+            settings.setValue("installedRuntime"_L1, "6.0.36"_L1);
+            settings.setValue("installedFolders"_L1, kaon.folders);
+            settings.setValue("installedHost"_L1, kaon.host || addedHost);
+
             // A rescan while it unpacked replaces the Game
             auto *game = guard ? guard.data() : GamesFilterModel::instance()->gameByIdentity(store, settingsId);
             if (!game)

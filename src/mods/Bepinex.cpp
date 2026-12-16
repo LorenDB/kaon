@@ -44,6 +44,56 @@ namespace
         return options && LaunchOptions::covers(*options, "WINEDLLOVERRIDES=\"winhttp=n,b\" %command%"_L1);
     }
 
+    // Doorstop 4 spells its keys dll_search_path_override, Doorstop 3 dllSearchPathOverride. Either finds the other.
+    QString doorstopKey(const QString &key)
+    {
+        return QString{key}.remove('_'_L1).toLower();
+    }
+
+    QHash<QString, QString> doorstopValues(const QByteArray &ini)
+    {
+        static const QRegularExpression setting{R"(^\s*([A-Za-z0-9_]+)\s*=\s*(.*?)\s*$)"_L1};
+        QHash<QString, QString> values;
+        for (const auto &line : QString::fromLatin1(ini).split('\n'_L1))
+        {
+            const auto match = setting.match(line);
+            if (match.hasMatch() && !values.contains(doorstopKey(match.captured(1))))
+                values.insert(doorstopKey(match.captured(1)), match.captured(2));
+        }
+        return values;
+    }
+
+    // The doorstop_config.ini a new release shipped, with the player's settings from the one it replaced, such as
+    // enabled = false or dll_search_path_override = unstripped_corlib. A value the old release shipped as it was gives way
+    // to the new release's, so a changed default still arrives. Without the old release's copy to tell, the paths to
+    // Doorstop's own files stay as shipped: a release may move those. Everything else keeps the new file's bytes.
+    QByteArray keepDoorstopSettings(const QByteArray &previous, const QByteArray &previousShipped, const QByteArray &shipped)
+    {
+        static const QRegularExpression setting{R"(^(\s*([A-Za-z0-9_]+)\s*=[ \t]*)(.*?)(\s*)$)"_L1};
+        static const QStringList loaderPaths{"targetassembly"_L1, "coreclrpath"_L1, "corlibdir"_L1};
+        const auto old = doorstopValues(previous);
+        const auto oldDefaults = doorstopValues(previousShipped);
+        auto lines = QString::fromLatin1(shipped).split('\n'_L1);
+        for (auto &line : lines)
+        {
+            const auto match = setting.match(line);
+            if (!match.hasMatch())
+                continue;
+            const auto key = doorstopKey(match.captured(2));
+            const auto value = old.constFind(key);
+            if (value == old.cend() || *value == match.captured(3))
+                continue;
+            if (previousShipped.isEmpty() ? loaderPaths.contains(key) : oldDefaults.value(key) == *value)
+                continue;
+            // An empty "key =" gets the space its neighbours have before a value
+            auto prefix = match.captured(1);
+            if (prefix.endsWith(" ="_L1))
+                prefix += ' '_L1;
+            line = prefix + *value + match.captured(4);
+        }
+        return lines.join('\n'_L1).toLatin1();
+    }
+
     int il2cppAssetId(const QString &os, const QString &arch)
     {
         const bool isLinux = os.compare("linux"_L1, Qt::CaseInsensitive) == 0;
@@ -239,8 +289,33 @@ void BepinexBuild::installModImpl(Game *game, const Game::LaunchOption &exe)
         }
     }
 
-    unpackInto(game, exe, [this, exe, windows](Game *game) {
+    // Unpacking an update puts down a fresh doorstop_config.ini. The player's settings in the old one carry over.
+    const auto doorstopConfig = modInstallDirForGame(game, exe) + "/doorstop_config.ini"_L1;
+    QByteArray settingsBefore;
+    QByteArray shippedBefore;
+    if (windows)
+    {
+        if (QFile config{doorstopConfig}; config.open(QIODevice::ReadOnly))
+            settingsBefore = config.readAll();
+        if (!settingsBefore.isEmpty())
+            shippedBefore = readShippedConfig(game, nullptr);
+    }
+
+    unpackInto(game, exe, [this, exe, windows, doorstopConfig, settingsBefore, shippedBefore](Game *game) {
         const auto installDir = modInstallDirForGame(game, exe);
+        if (windows && !settingsBefore.isEmpty())
+        {
+            QFile config{doorstopConfig};
+            const auto shipped = config.open(QIODevice::ReadOnly) ? config.readAll() : QByteArray{};
+            config.close();
+            if (const auto merged = keepDoorstopSettings(settingsBefore, shippedBefore, shipped);
+                !shipped.isEmpty() && merged != shipped)
+            {
+                QSaveFile out{doorstopConfig};
+                if (!out.open(QIODevice::WriteOnly) || out.write(merged) != merged.size() || !out.commit())
+                    qCWarning(BepinexLog) << "Could not put the Doorstop settings back in" << doorstopConfig;
+            }
+        }
         if (exe.platform == Game::Platform::Linux)
         {
             const auto scriptPath = installDir + "/run_bepinex.sh"_L1;
@@ -307,7 +382,15 @@ void BepinexBuild::uninstallMod(Game *game)
 
     if (settings.value("addedDllOverride"_L1, false).toBool())
     {
-        if (QString error; !WinePrefix::removeDllOverride(game, doorstopDll, &error))
+        // A Lana mod comes in through the same Doorstop and still needs the override. Removing that mod takes it away.
+        if (const auto other = otherModOnSameLoader(game))
+        {
+            QSettings theirs;
+            theirs.beginGroup(other->settingsGroup());
+            theirs.beginGroup(game->settingsId());
+            theirs.setValue("addedDllOverride"_L1, true);
+        }
+        else if (QString error; !WinePrefix::removeDllOverride(game, doorstopDll, &error))
         {
             failUninstall(error);
             return;

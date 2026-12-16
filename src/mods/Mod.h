@@ -370,6 +370,9 @@ public:
 
     // Override this to apply filters to both the entire game and individual executables
     virtual QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const;
+    // How paths in installedFiles records are compared: the same file however the path is spelled, folded the way Wine
+    // folds names
+    static QString recordKey(const QString &path);
     // Asks for the list of releases again. Mods fetch it by themselves on startup; this is for trying again later.
     Q_INVOKABLE virtual void refreshReleases() {}
 
@@ -456,9 +459,20 @@ protected:
     // For proxyDllsInGame(): while the mod is in the game, the files proxyDllsFor() names that are there
     QStringList existingProxyDlls(const Game *game) const;
 
+    // Files and folders that other mods Kaon installed in this game list in their installedFiles, by recordKey(), each
+    // with one mod that lists it. Uninstalling leaves these where they are: BepInEx and the Lana mods ship the same
+    // Doorstop and BepInEx core, and whichever stays still needs them.
+    QHash<QString, Mod *> filesOtherModsRecorded(const Game *game) const;
+    // Another mod in the game that comes in through the same proxyLoader() and still has its DLL there, so whatever the
+    // loader needs in the prefix has to stay. Null when there is none.
+    Mod *otherModOnSameLoader(const Game *game) const;
+
     // Use this if you need to have whatever the settings had at startup, e.g. if you need to download release information
     // before you can build the release list
     qint64 m_lastCurrentReleaseId = 0;
+    // While an install that read its release when it started finishes: that release, which Mod::installModImpl records
+    // instead of the current one. The player may have picked another version in the meantime. 0 the rest of the time.
+    qint64 m_finishingReleaseId = 0;
 
 private:
     static QString busyKey(const Game *game);

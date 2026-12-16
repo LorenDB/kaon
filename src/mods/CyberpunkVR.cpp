@@ -1,6 +1,7 @@
 #include "CyberpunkVR.h"
 
 #include <algorithm>
+#include <utility>
 
 #include <QDir>
 #include <QFile>
@@ -85,6 +86,23 @@ namespace
             if (QDir d{dir}; d.exists() && d.isEmpty())
                 d.rmdir(dir);
         }
+    }
+
+    // A file the archive overwrote that no earlier install had put there waits beside it under this name.
+    QString backupPath(const QString &file)
+    {
+        return file + ".kaon-bak"_L1;
+    }
+
+    // Uninstall: the game's file comes back when one was saved. Otherwise the file is one the mod brought.
+    bool restoreOrRemove(const QString &file)
+    {
+        const auto backup = backupPath(file);
+        if (!QFileInfo::exists(backup))
+            return !QFileInfo::exists(file) || QFile::remove(file);
+        if (QFileInfo::exists(file) && !QFile::remove(file))
+            return false;
+        return QFile::rename(backup, file);
     }
 } // namespace
 
@@ -302,33 +320,60 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
     snapshot.beginGroup(settingsGroup());
     snapshot.beginGroup(settingsId);
     const auto priorFiles = snapshot.value("installedFiles"_L1).toStringList();
+    const auto priorBackedUp = snapshot.value("backedUpFiles"_L1).toStringList();
 
     const QPointer<Game> guard{game};
     setBusyForGame(game, true);
 
     (void)QtConcurrent::run(
-        [this, guard, archive, installDir, priorFiles, store, settingsId, gameName, releaseId, releaseName] {
-            const auto done = [this, guard, store, settingsId, gameName, releaseId, releaseName](
-                                  bool ok, const QString &error, const QStringList &installedFiles) {
-                QMetaObject::invokeMethod(
-                    this,
-                    [this, guard, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles] {
-                        finishInstall(guard, store, settingsId, gameName, releaseId, releaseName, ok, error, installedFiles);
-                    },
-                    Qt::QueuedConnection);
-            };
+        [this, guard, archive, installDir, priorFiles, priorBackedUp, store, settingsId, gameName, releaseId, releaseName] {
+            const auto done =
+                [this, guard, store, settingsId, gameName, releaseId, releaseName](
+                    bool ok, const QString &error, const QStringList &installedFiles, const QStringList &backedUpFiles) {
+                    QMetaObject::invokeMethod(
+                        this,
+                        [this,
+                         guard,
+                         store,
+                         settingsId,
+                         gameName,
+                         releaseId,
+                         releaseName,
+                         ok,
+                         error,
+                         installedFiles,
+                         backedUpFiles] {
+                            finishInstall(guard,
+                                          store,
+                                          settingsId,
+                                          gameName,
+                                          releaseId,
+                                          releaseName,
+                                          ok,
+                                          error,
+                                          installedFiles,
+                                          backedUpFiles);
+                        },
+                        Qt::QueuedConnection);
+                };
 
             QString error;
             QStringList names;
             if (!Archive::list(archive, &names, &error))
             {
-                done(false, error, {});
+                done(false, error, {}, {});
                 return;
             }
 
-            // Record which archive targets did not already exist so a failed/partial extraction can roll them back.
-            QStringList candidatePaths;
-            QStringList newlyCreated;
+            // Uninstall deletes what is recorded. A file an earlier install recorded is the mod's and is simply
+            // replaced; any other file the archive would overwrite is moved aside first, so a failed install and
+            // uninstall can put it back. A name listed twice would be moved aside twice.
+            names.removeDuplicates();
+            const QSet<QString> owned{priorFiles.cbegin(), priorFiles.cend()};
+            QStringList members;
+            QStringList created;
+            QStringList backedUp;
+            QList<std::pair<QString, QString>> setAside;
             for (const auto &rawName : std::as_const(names))
             {
                 const auto name = QString{rawName}.replace('\\'_L1, '/'_L1);
@@ -338,22 +383,71 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
                     continue;
                 }
                 const auto full = installDir + '/'_L1 + name;
-                candidatePaths << full;
-                if (!name.endsWith('/'_L1) && !QFileInfo::exists(full))
-                    newlyCreated << full;
+                const QFileInfo target{full};
+                if (name.endsWith('/'_L1))
+                {
+                    // Only folders the archive adds are the mod's to remove
+                    if (!target.exists())
+                        created << full;
+                    continue;
+                }
+                members << full;
+                if (owned.contains(full))
+                    continue;
+                const auto backup = backupPath(full);
+                if (QFileInfo::exists(backup))
+                {
+                    // Left by an install that never finished, so it holds the game's file. Whatever is here now
+                    // only waits until this install is done.
+                    backedUp << full;
+                    if (target.isFile())
+                        setAside.append({full, full + ".kaon-rollback"_L1});
+                    else
+                        created << full;
+                }
+                else if (target.isFile())
+                {
+                    backedUp << full;
+                    setAside.append({full, backup});
+                }
+                else if (!target.exists())
+                    created << full;
             }
 
-            const auto rollbackNew = [&newlyCreated, &installDir] {
-                for (const auto &file : std::as_const(newlyCreated))
-                    if (QFileInfo::exists(file))
+            QList<std::pair<QString, QString>> moved;
+            const auto rollBack = [&created, &moved, &installDir] {
+                for (const auto &file : std::as_const(created))
+                    if (!file.endsWith('/'_L1) && QFileInfo::exists(file))
                         QFile::remove(file);
-                removeEmptyParents(newlyCreated, installDir);
+                QStringList touched = created;
+                for (const auto &[file, aside] : std::as_const(moved))
+                {
+                    QFile::remove(file);
+                    QFile::rename(aside, file);
+                    touched << file;
+                }
+                removeEmptyParents(touched, installDir);
             };
+
+            for (const auto &[file, aside] : std::as_const(setAside))
+            {
+                QFile::remove(file + ".kaon-rollback"_L1);
+                if (!QFile::rename(file, aside))
+                {
+                    rollBack();
+                    done(false,
+                         "Couldn't make a backup of %1. Quit the game and try again."_L1.arg(QFileInfo{file}.fileName()),
+                         {},
+                         {});
+                    return;
+                }
+                moved.append({file, aside});
+            }
 
             if (!Archive::extract(archive, installDir, &error))
             {
-                rollbackNew();
-                done(false, error, {});
+                rollBack();
+                done(false, error, {}, {});
                 return;
             }
 
@@ -361,18 +455,30 @@ void CyberpunkVR::installModImpl(Game *game, const Game::LaunchOption &exe)
             const auto loader = Game::resolveWindowsPath(installDir, "bin/x64/powrprof.dll"_L1);
             if (!QFileInfo::exists(plugin) || !QFileInfo::exists(loader))
             {
-                rollbackNew();
+                rollBack();
                 done(false,
                      "This download did not unpack cyberpunkvrport/cyberpunkvrport.dll and bin/x64/powrprof.dll."_L1,
+                     {},
                      {});
                 return;
             }
 
+            for (const auto &[file, aside] : std::as_const(moved))
+                if (aside != backupPath(file))
+                    QFile::remove(aside);
+
+            // Every file the archive wrote is the mod's now. Any file it replaced is safe in a .kaon-bak.
             QSet<QString> installed{priorFiles.cbegin(), priorFiles.cend()};
-            for (const auto &full : std::as_const(candidatePaths))
+            for (const auto &full : std::as_const(members))
+                installed.insert(full);
+            for (const auto &full : std::as_const(created))
                 installed.insert(full);
             installed.remove(QString{});
-            done(true, {}, QStringList{installed.cbegin(), installed.cend()});
+            QSet<QString> backups{priorBackedUp.cbegin(), priorBackedUp.cend()};
+            for (const auto &full : std::as_const(backedUp))
+                backups.insert(full);
+            backups.remove(QString{});
+            done(true, {}, QStringList{installed.cbegin(), installed.cend()}, QStringList{backups.cbegin(), backups.cend()});
         });
 }
 
@@ -384,7 +490,8 @@ void CyberpunkVR::finishInstall(const QPointer<Game> &guard,
                                 const QString &releaseName,
                                 bool ok,
                                 const QString &error,
-                                const QStringList &installedFiles)
+                                const QStringList &installedFiles,
+                                const QStringList &backedUpFiles)
 {
     setBusyForGame(store, settingsId, false);
     if (!ok)
@@ -399,6 +506,10 @@ void CyberpunkVR::finishInstall(const QPointer<Game> &guard,
     settings.beginGroup(settingsGroup());
     settings.beginGroup(settingsId);
     settings.setValue("installedFiles"_L1, installedFiles);
+    if (backedUpFiles.isEmpty())
+        settings.remove("backedUpFiles"_L1);
+    else
+        settings.setValue("backedUpFiles"_L1, backedUpFiles);
     settings.setValue("installedVersion"_L1, releaseId);
 
     Aptabase::instance()->track("install-"_L1 + settingsGroup(), {{"version"_L1, releaseName}, {"game"_L1, gameName}});
@@ -425,6 +536,9 @@ void CyberpunkVR::uninstallMod(Game *game)
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
     auto toRemove = settings.value("installedFiles"_L1).toStringList();
+    const auto backedUpList = settings.value("backedUpFiles"_L1).toStringList();
+    const QSet<QString> backedUp{backedUpList.cbegin(), backedUpList.cend()};
+    const bool recorded = !toRemove.isEmpty();
 
     const auto root = cyberpunkGameRoot(game);
     if (!root.isEmpty())
@@ -439,7 +553,7 @@ void CyberpunkVR::uninstallMod(Game *game)
         }
 
         // Handle an install placed by hand outside Kaon so Uninstall still takes the mod out cleanly.
-        if (toRemove.isEmpty())
+        if (!recorded)
         {
             for (const auto &knownFile : {"cyberpunkvrport/cyberpunkvrport.dll"_L1,
                                           "bin/x64/powrprof.dll"_L1,
@@ -457,15 +571,21 @@ void CyberpunkVR::uninstallMod(Game *game)
     }
 
     QString failed;
+    QStringList still;
+    QStringList stillBackedUp;
     for (const auto &file : std::as_const(toRemove))
     {
         if (file.isEmpty() || file.endsWith('/'_L1))
             continue;
-        if (QFileInfo::exists(file) && !QFile{file}.remove())
-        {
-            if (failed.isEmpty())
-                failed = file;
-        }
+        // A file the archive replaced has the game's copy beside it as .kaon-bak. That comes back instead.
+        const bool hadOriginal = backedUp.contains(file);
+        if (hadOriginal ? restoreOrRemove(file) : (!QFileInfo::exists(file) || QFile::remove(file)))
+            continue;
+        still << file;
+        if (hadOriginal)
+            stillBackedUp << file;
+        if (failed.isEmpty())
+            failed = file;
     }
 
     // Leave user-created runtime configs (e.g. cyberpunkvrport/config/vrport.ini) intact so updating to a newer
@@ -474,25 +594,21 @@ void CyberpunkVR::uninstallMod(Game *game)
 
     if (!failed.isEmpty())
     {
-        QStringList still;
+        // A restored original exists again, so only what failed stays on the list
         for (const auto &file : std::as_const(toRemove))
-        {
-            if (file.isEmpty())
-                continue;
-            if (file.endsWith('/'_L1))
-            {
-                if (QDir{file}.exists())
-                    still << file;
-            }
-            else if (QFileInfo::exists(file))
+            if (file.endsWith('/'_L1) && QDir{file}.exists())
                 still << file;
-        }
         settings.setValue("installedFiles"_L1, still);
+        if (stillBackedUp.isEmpty())
+            settings.remove("backedUpFiles"_L1);
+        else
+            settings.setValue("backedUpFiles"_L1, stillBackedUp);
         failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{failed}.fileName()));
         return;
     }
 
     settings.remove("installedFiles"_L1);
+    settings.remove("backedUpFiles"_L1);
     Mod::uninstallMod(game);
 }
 

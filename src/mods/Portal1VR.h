@@ -40,6 +40,10 @@ public:
 
     QMap<int, Game::LaunchOption> acceptableInstallCandidates(const Game *game) const override;
 
+public slots:
+    // Puts back the originals and the older release's content the install moved aside
+    void uninstallMod(Game *game) override;
+
 protected:
     void installModImpl(Game *game, const Game::LaunchOption &exe) override;
 

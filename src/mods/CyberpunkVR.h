@@ -67,5 +67,6 @@ private:
                        const QString &releaseName,
                        bool ok,
                        const QString &error,
-                       const QStringList &installedFiles);
+                       const QStringList &installedFiles,
+                       const QStringList &backedUpFiles);
 };

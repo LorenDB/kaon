@@ -145,16 +145,21 @@ namespace
         return {};
     }
 
-    bool copyPayload(
-        const QString &payload, const QString &dest, const QString &pluginDll, QStringList *written, QString *error)
+    // replaced saves what each file replaces, so a failure halfway puts back the version that was there before, and the
+    // game's own files come back on uninstall
+    bool copyPayload(const QString &payload,
+                     const QString &dest,
+                     const QString &pluginDll,
+                     ReplacedFiles &replaced,
+                     QStringList *written,
+                     QString *error)
     {
         const auto root = QDir::cleanPath(dest);
         const QDir payloadDir{payload};
         QDirIterator it{
             payload, QDir::Files | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot, QDirIterator::Subdirectories};
-        const auto rollback = [written] {
-            for (const auto &path : std::as_const(*written))
-                QFile::remove(path);
+        const auto rollback = [written, &replaced] {
+            replaced.rollback();
             written->clear();
         };
 
@@ -173,6 +178,11 @@ namespace
             if ((folded == "bepinex/config"_L1 || folded.startsWith("bepinex/config/"_L1)) && QFileInfo::exists(target))
                 continue;
 
+            if (!replaced.save(target, error))
+            {
+                rollback();
+                return false;
+            }
             if (!QDir{}.mkpath(QFileInfo{target}.absolutePath()))
             {
                 rollback();
@@ -289,6 +299,25 @@ namespace
             return false;
         }
         return removeFile(path, failed);
+    }
+
+    // The folders files were in, below stopAt, once they are empty. A folder another mod records stays.
+    void removeEmptyParents(const QStringList &files, const QString &stopAt, const QHash<QString, Mod *> &needed)
+    {
+        QStringList parents;
+        for (const auto &file : files)
+        {
+            for (auto parent = QFileInfo{file}.absolutePath();
+                 parent.startsWith(stopAt + '/'_L1) && !parents.contains(parent);
+                 parent = QFileInfo{parent}.absolutePath())
+                parents << parent;
+        }
+        std::sort(parents.begin(), parents.end(), [](const QString &a, const QString &b) {
+            return a.count('/'_L1) > b.count('/'_L1);
+        });
+        for (const auto &parent : std::as_const(parents))
+            if (!needed.contains(Mod::recordKey(parent)))
+                QDir{}.rmdir(parent);
     }
 } // namespace
 
@@ -478,153 +507,137 @@ void LanaScreenMod::installModImpl(Game *game, const Game::LaunchOption &exe)
         return;
     }
 
-    // The zip is large, mostly sky images. Unpack off the UI thread.
-    const auto installDir = QFileInfo{exe.executable}.absolutePath();
-    const auto settingsId = game->settingsId();
-    const auto gameName = game->name();
-    const auto store = static_cast<int>(game->store());
-    const auto releaseId = release->id();
-    const auto releaseName = release->name();
+    // Wine is told to load Doorstop before anything is copied. If it can't be, the game folder stays as it was, and a
+    // copy that fails takes the override away again.
+    bool addedOverride = false;
+    if (!WinePrefix::hasNativeDllOverride(game, doorstopDll))
+    {
+        if (QString error; !WinePrefix::setNativeDllOverride(game, doorstopDll, &error))
+        {
+            fail(error);
+            return;
+        }
+        addedOverride = true;
+    }
+
+    const PendingInstall install{
+        .guard = game,
+        .store = static_cast<int>(game->store()),
+        .settingsId = game->settingsId(),
+        .gameName = game->name(),
+        .releaseId = release->id(),
+        .releaseName = release->name(),
+        .installDir = QFileInfo{exe.executable}.absolutePath(),
+        .addedOverride = addedOverride,
+    };
     const auto pluginDll = pluginDllRelative();
     const auto pluginFolder = pluginFolderName();
+    // Read here: a file this mod or another one put there is no original of the game's to keep
+    const auto modFiles = modFilesInGame(game);
+    const auto backupRoot = ReplacedFiles::backupRoot();
 
-    const QPointer<Game> guard{game};
     setBusyForGame(game, true);
 
-    (void)QtConcurrent::run([this,
-                             guard,
-                             archive,
-                             installDir,
-                             store,
-                             settingsId,
-                             gameName,
-                             releaseId,
-                             releaseName,
-                             pluginDll,
-                             pluginFolder] {
-        const auto done = [this, guard, store, settingsId, gameName, releaseId, releaseName, installDir](
-                              bool ok, const QString &error, const QStringList &installedFiles) {
-            QMetaObject::invokeMethod(
-                this,
-                [this,
-                 guard,
-                 store,
-                 settingsId,
-                 gameName,
-                 releaseId,
-                 releaseName,
-                 installDir,
-                 ok,
-                 error,
-                 installedFiles] {
-                    finishInstall(guard,
-                                  store,
-                                  settingsId,
-                                  gameName,
-                                  releaseId,
-                                  releaseName,
-                                  installDir,
-                                  ok,
-                                  error,
-                                  installedFiles);
-                },
-                Qt::QueuedConnection);
-        };
+    // The zip is large, mostly sky images. Unpack off the UI thread.
+    (void)QtConcurrent::run([this, install, archive, pluginDll, pluginFolder, modFiles, backupRoot] {
+        const auto done =
+            [this, install](bool ok, const QString &error, const QStringList &installedFiles, const QStringList &originals) {
+                QMetaObject::invokeMethod(
+                    this,
+                    [this, install, ok, error, installedFiles, originals] {
+                        finishInstall(install, ok, error, installedFiles, originals);
+                    },
+                    Qt::QueuedConnection);
+            };
 
         QTemporaryDir extracted;
         if (!extracted.isValid())
         {
-            done(false, "Kaon couldn't create a temporary folder to unpack %1."_L1.arg(displayName()), {});
+            done(false, "Kaon couldn't create a temporary folder to unpack %1."_L1.arg(displayName()), {}, {});
             return;
         }
 
         QString error;
         if (!Archive::extract(archive, extracted.path(), &error) || !expandWindowsPaths(extracted.path(), &error))
         {
-            done(false, error, {});
+            done(false, error, {}, {});
             return;
         }
 
         const auto payload = findPayload(extracted.path(), pluginFolder);
         if (payload.isEmpty())
         {
-            done(false, "This download has no %1 in it."_L1.arg(pluginDll), {});
+            done(false, "This download has no %1 in it."_L1.arg(pluginDll), {}, {});
             return;
         }
 
+        ReplacedFiles replaced{backupRoot, modFiles};
         QStringList written;
-        if (!copyPayload(payload, installDir, pluginDll, &written, &error))
+        if (!copyPayload(payload, install.installDir, pluginDll, replaced, &written, &error))
         {
-            done(false, error, {});
+            done(false, error, {}, {});
             return;
         }
-        done(true, {}, written);
+        done(true, {}, written, replaced.originals());
     });
 }
 
-void LanaScreenMod::finishInstall(const QPointer<Game> &guard,
-                                  int store,
-                                  const QString &settingsId,
-                                  const QString &gameName,
-                                  qint64 releaseId,
-                                  const QString &releaseName,
-                                  const QString &installDir,
+void LanaScreenMod::finishInstall(const PendingInstall &install,
                                   bool ok,
                                   const QString &error,
-                                  const QStringList &installedFiles)
+                                  const QStringList &installedFiles,
+                                  const QStringList &originals)
 {
-    setBusyForGame(store, settingsId, false);
+    setBusyForGame(install.store, install.settingsId, false);
+    Game *target = install.guard ? install.guard.data() :
+                                   GamesFilterModel::instance()->gameByIdentity(install.store, install.settingsId);
     if (!ok)
     {
+        // The copy put back what it replaced. The override set for it goes too.
+        if (install.addedOverride && target)
+        {
+            if (QString overrideError; !WinePrefix::removeDllOverride(target, doorstopDll, &overrideError))
+                qCWarning(logger()) << "Could not take back the winhttp override:" << overrideError;
+        }
         fail(error);
         return;
     }
 
-    const auto pluginDll = pluginDllRelative();
-    const auto plugin = Game::resolveWindowsPath(installDir, pluginDll);
-    if (!QFileInfo::exists(plugin))
-    {
-        fail("This download did not install %1."_L1.arg(pluginDll));
-        return;
-    }
-
-    disableLabCommands(installDir, configRelative(), logger());
+    disableLabCommands(install.installDir, configRelative(), logger());
     if (tunesBepInExConfig())
-        tuneBepInExConfig(installDir, logger());
+        tuneBepInExConfig(install.installDir, logger());
 
-    Game *target = guard ? guard.data() : GamesFilterModel::instance()->gameByIdentity(store, settingsId);
+    // The files are in the game now, whatever happens next
+    QSettings settings;
+    settings.beginGroup(settingsGroup());
+    settings.beginGroup(install.settingsId);
+    const auto previous = settings.value("installedFiles"_L1).toStringList();
+    QSet<QString> all{previous.cbegin(), previous.cend()};
+    for (const auto &file : installedFiles)
+        all.insert(file);
+    all.remove(QString{});
+    settings.setValue("installedFiles"_L1, QStringList{all.cbegin(), all.cend()});
+    if (!originals.isEmpty())
+    {
+        auto saved = settings.value(originalsKey).toStringList();
+        for (const auto &path : originals)
+            if (!saved.contains(path))
+                saved << path;
+        settings.setValue(originalsKey, saved);
+    }
+    if (install.addedOverride)
+        settings.setValue("addedDllOverride"_L1, true);
+    settings.setValue("installedVersion"_L1, install.releaseId);
+
     if (!target)
     {
         fail("%1 left the library while %2 was installing. Rescan and install it again."_L1.arg(gameTitle(), displayName()));
         return;
     }
 
-    QSettings settings;
-    settings.beginGroup(settingsGroup());
-    settings.beginGroup(settingsId);
-    const auto previous = settings.value("installedFiles"_L1).toStringList();
-    if (!WinePrefix::hasNativeDllOverride(target, doorstopDll))
-    {
-        if (QString overrideError; !WinePrefix::setNativeDllOverride(target, doorstopDll, &overrideError))
-        {
-            for (const auto &file : installedFiles)
-                if (!previous.contains(file))
-                    QFile::remove(file);
-            fail(overrideError);
-            return;
-        }
-        settings.setValue("addedDllOverride"_L1, true);
-    }
-
-    QSet<QString> all{previous.cbegin(), previous.cend()};
-    for (const auto &file : installedFiles)
-        all.insert(file);
-    all.remove(QString{});
-    settings.setValue("installedFiles"_L1, QStringList{all.cbegin(), all.cend()});
-    settings.setValue("installedVersion"_L1, releaseId);
-
-    Aptabase::instance()->track("install-"_L1 + settingsGroup(), {{"version"_L1, releaseName}, {"game"_L1, gameName}});
-    qCInfo(logger()) << "Installed" << releaseName << "for" << gameName;
+    Aptabase::instance()->track("install-"_L1 + settingsGroup(),
+                                {{"version"_L1, install.releaseName}, {"game"_L1, install.gameName}});
+    qCInfo(logger()) << "Installed" << install.releaseName << "for" << install.gameName;
     emit installedInGameChanged(target);
 }
 
@@ -652,6 +665,7 @@ void LanaScreenMod::uninstallMod(Game *game)
     {
         settings.remove("installedFiles"_L1);
         settings.remove("addedDllOverride"_L1);
+        settings.remove(originalsKey);
         Mod::uninstallMod(game);
         return;
     }
@@ -674,8 +688,52 @@ void LanaScreenMod::uninstallMod(Game *game)
     const auto plugin = Game::resolveWindowsPath(dir, pluginDirRelative());
     const auto cfg = Game::resolveWindowsPath(dir, configRelative());
     const auto base = QDir::cleanPath(dir);
+    const auto recorded = settings.value("installedFiles"_L1).toStringList();
+    auto originals = settings.value(originalsKey).toStringList();
 
-    if (others)
+    // BepInEx (IL2CPP) installed through Kaon starts from the same Doorstop and BepInEx core, and keeps needing them
+    const auto needed = filesOtherModsRecorded(game);
+    bool shared = std::any_of(
+        recorded.cbegin(), recorded.cend(), [&needed](const QString &file) { return needed.contains(recordKey(file)); });
+    // Another mod that recorded Doorstop itself (BepInEx IL2CPP, the other Lana mod) has a loader of its own, so only what
+    // it didn't record goes. A mod that only put files inside the loader (BepInExConfigManager's plugin, say) needs all of
+    // it without recording any, the same as a plugin added by hand.
+    const bool otherLoader = needed.contains(recordKey(Game::resolveWindowsPath(dir, "winhttp.dll"_L1)));
+    if (!otherLoader)
+    {
+        for (const auto &rel : loaderRelPaths)
+        {
+            const auto key = recordKey(Game::resolveWindowsPath(dir, rel));
+            others = others || std::any_of(needed.keyBegin(), needed.keyEnd(), [&key](const QString &other) {
+                         return other == key || other.startsWith(key + '/'_L1);
+                     });
+        }
+    }
+    shared = otherLoader || (shared && !others);
+
+    // Doorstop's override is needed by any mod that comes in through it. While one is left, it stays, and that mod takes
+    // it away when it goes.
+    const auto letGoOfOverride = [this, game, &settings](bool remove) {
+        if (!settings.value("addedDllOverride"_L1, false).toBool())
+            return;
+        if (const auto other = otherModOnSameLoader(game))
+        {
+            QSettings theirs;
+            theirs.beginGroup(other->settingsGroup());
+            theirs.beginGroup(game->settingsId());
+            theirs.setValue("addedDllOverride"_L1, true);
+        }
+        else if (QString error; remove && !WinePrefix::removeDllOverride(game, doorstopDll, &error))
+            qCWarning(logger()) << "Removed" << displayName() << "but could not clear the winhttp override:" << error;
+        settings.remove("addedDllOverride"_L1);
+    };
+    const auto reportNotRestored = [this, &originals] {
+        failUninstall("Couldn't put back the game's own %1. Kaon kept a copy of it in %2."_L1.arg(
+            QFileInfo{originals.constFirst()}.fileName(),
+            QFileInfo{ReplacedFiles::backupPath(ReplacedFiles::backupRoot(), originals.constFirst())}.absolutePath()));
+    };
+
+    if (others || shared)
     {
         QString failed;
         if (!removeTree(plugin, &failed) || !removeFile(cfg, &failed))
@@ -683,10 +741,38 @@ void LanaScreenMod::uninstallMod(Game *game)
             failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{failed}.fileName()));
             return;
         }
+        if (shared)
+        {
+            // What else this install put there goes too, unless the other mod uses it, and the game's own files that
+            // it replaced come back
+            QStringList removed;
+            for (const auto &file : recorded)
+            {
+                const auto clean = QDir::cleanPath(file);
+                if (!clean.startsWith(base + '/'_L1) || needed.contains(recordKey(clean)) || QFileInfo{clean}.isDir())
+                    continue;
+                if (!removeFile(clean, &failed))
+                {
+                    failUninstall("Couldn't remove %1. Quit the game and try again."_L1.arg(QFileInfo{failed}.fileName()));
+                    return;
+                }
+                removed << clean;
+            }
+            originals = restoreOriginals(game, originals, needed);
+            removeEmptyParents(removed, base, needed);
+        }
+        // Otherwise the loader stays for the other plugins, and so do the game files it replaced. Their copies stay
+        // recorded, to come back once the loader goes.
         settings.remove("installedFiles"_L1);
-        settings.remove("addedDllOverride"_L1);
+        if (originals.isEmpty())
+            settings.remove(originalsKey);
+        else
+            settings.setValue(originalsKey, originals);
+        letGoOfOverride(false);
         Mod::uninstallMod(game);
-        qCInfo(logger()) << "Removed" << displayName() << "and left BepInEx, because other plugins or patchers remain";
+        if (shared && !originals.isEmpty())
+            reportNotRestored();
+        qCInfo(logger()) << "Removed" << displayName() << "and left BepInEx, because other mods, plugins or patchers use it";
         return;
     }
 
@@ -699,7 +785,7 @@ void LanaScreenMod::uninstallMod(Game *game)
                clean.startsWith(dotnet + '/'_L1);
     };
 
-    QStringList loose = settings.value("installedFiles"_L1).toStringList();
+    QStringList loose = recorded;
     for (const auto &rel : {"winhttp.dll"_L1, "doorstop_config.ini"_L1, ".doorstop_version"_L1, "changelog.txt"_L1})
         loose << Game::resolveWindowsPath(dir, rel);
 
@@ -741,12 +827,15 @@ void LanaScreenMod::uninstallMod(Game *game)
         }
     }
 
-    if (settings.value("addedDllOverride"_L1, false).toBool())
-    {
-        if (QString error; !WinePrefix::removeDllOverride(game, doorstopDll, &error))
-            qCWarning(logger()) << "Removed" << displayName() << "but could not clear the winhttp override:" << error;
-        settings.remove("addedDllOverride"_L1);
-    }
+    // The game's own files this install replaced come back, e.g. a BepInEx someone had set up by hand
+    originals = restoreOriginals(game, originals, needed);
+    letGoOfOverride(true);
     settings.remove("installedFiles"_L1);
+    if (originals.isEmpty())
+        settings.remove(originalsKey);
+    else
+        settings.setValue(originalsKey, originals);
     Mod::uninstallMod(game);
+    if (!originals.isEmpty())
+        reportNotRestored();
 }

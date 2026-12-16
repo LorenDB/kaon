@@ -61,14 +61,24 @@ private:
     QString configRelative() const;
     QString gameDirFor(const Game *game) const;
 
-    void finishInstall(const QPointer<Game> &guard,
-                       int store,
-                       const QString &settingsId,
-                       const QString &gameName,
-                       qint64 releaseId,
-                       const QString &releaseName,
-                       const QString &installDir,
+    // What an install that copies in the background needs to finish
+    struct PendingInstall
+    {
+        QPointer<Game> guard;
+        int store = 0;
+        QString settingsId;
+        QString gameName;
+        qint64 releaseId = 0;
+        QString releaseName;
+        QString installDir;
+        // Kaon set the winhttp override for this install, so a failed copy takes it away again
+        bool addedOverride = false;
+    };
+
+    // originals: the game's own files the copy replaced, which ReplacedFiles kept
+    void finishInstall(const PendingInstall &install,
                        bool ok,
                        const QString &error,
-                       const QStringList &installedFiles);
+                       const QStringList &installedFiles,
+                       const QStringList &originals);
 };

@@ -387,20 +387,64 @@ void Mod::installModImpl(Game *game, const Game::LaunchOption &exe)
     if (!QFileInfo::exists(exe.executable))
     {
         Aptabase::instance()->track("nonexistent-executable-mod-install-bug",
-                                    {{"executable"_L1, exe.executable}, {"game"_L1, game->name()}});
+                                    {{"executable"_L1, QFileInfo{exe.executable}.fileName()}, {"game"_L1, game->name()}});
         fail("Kaon couldn't find %1. Rescan your libraries and try again."_L1.arg(exe.executable));
         return;
     }
 
+    // An install that took a while records what it put there, not what the version menu says by now
+    const auto releaseId = m_finishingReleaseId != 0 ? m_finishingReleaseId : m_currentRelease ? m_currentRelease->id() : 0;
+    const auto release = releaseFromId(releaseId);
     Aptabase::instance()->track("install-"_L1 + settingsGroup(),
-                                {{"version"_L1, currentRelease()->name()}, {"game"_L1, game->name()}});
+                                {{"version"_L1, release ? release->name() : QString{}}, {"game"_L1, game->name()}});
 
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
-    settings.setValue("installedVersion"_L1, m_currentRelease->id());
+    if (releaseId != 0)
+        settings.setValue("installedVersion"_L1, releaseId);
 
     emit installedInGameChanged(game);
+}
+
+QString Mod::recordKey(const QString &path)
+{
+    return QDir::cleanPath(path).toCaseFolded();
+}
+
+QHash<QString, Mod *> Mod::filesOtherModsRecorded(const Game *game) const
+{
+    QHash<QString, Mod *> files;
+    if (!game)
+        return files;
+    QSettings settings;
+    for (const auto other : ModsFilterModel::allMods())
+    {
+        if (other == this)
+            continue;
+        settings.beginGroup(other->settingsGroup());
+        settings.beginGroup(game->settingsId());
+        const auto recorded = settings.value("installedFiles"_L1).toStringList();
+        settings.endGroup();
+        settings.endGroup();
+        // A record outlives files someone deleted by hand. Only a mod that is still there needs its files.
+        if (recorded.isEmpty() || !other->isInstalledForGame(game))
+            continue;
+        for (const auto &path : recorded)
+            if (!path.isEmpty() && !files.contains(recordKey(path)))
+                files.insert(recordKey(path), other);
+    }
+    return files;
+}
+
+Mod *Mod::otherModOnSameLoader(const Game *game) const
+{
+    if (!game || proxyLoader().isEmpty())
+        return nullptr;
+    for (const auto other : ModsFilterModel::allMods())
+        if (other != this && other->proxyLoader() == proxyLoader() && !other->proxyDllsInGame(game).isEmpty())
+            return other;
+    return nullptr;
 }
 
 QMap<int, Game::LaunchOption> Mod::acceptableInstallCandidates(const Game *game) const
@@ -788,6 +832,8 @@ QString Mod::proxyDllConflictInGame(const Game *game) const
 
 void Mod::uninstallMod(Game *game)
 {
+    if (!game)
+        return;
     QSettings settings;
     settings.beginGroup(settingsGroup());
     settings.beginGroup(game->settingsId());
