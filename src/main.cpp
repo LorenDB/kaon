@@ -1,4 +1,5 @@
 #include <QApplication>
+#include <QByteArray>
 #include <QCommandLineParser>
 #include <QDir>
 #include <QFile>
@@ -96,6 +97,17 @@ int main(int argc, char *argv[])
     QCoreApplication::setOrganizationDomain("lorendb.dev"_L1);
     ORIGINAL_HANDLER = qInstallMessageHandler(logToFile);
     qSetMessagePattern("[%{time}] [%{category}] %{type}: %{message}"_L1);
+
+    // Inside an AppImage, host platform theme plugins (e.g. "kde", "qt6ct") are not bundled
+    // and Qt only auto-enables xdgdesktopportal for Flatpak/Snap. Route dialogs through the
+    // desktop portal instead of falling back to Basic-styled QML dialogs.
+    if (qEnvironmentVariableIsSet("APPIMAGE"))
+    {
+        const QByteArray theme = qgetenv("QT_QPA_PLATFORMTHEME");
+        if (theme != "xdgdesktopportal" && theme != "gtk3")
+            qputenv("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
+    }
+
     QApplication app(argc, argv);
 
     // These needs to exist

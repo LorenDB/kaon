@@ -85,6 +85,13 @@ jobs:
               --executable /usr/bin/unzip \
               --appdir appdir
 
+          # linuxdeploy-plugin-qt skips missing platform themes silently; fail if the portal
+          # plugin wasn't bundled so AppImage file pickers don't regress to QML fallbacks.
+          test -f appdir/usr/plugins/platformthemes/libqxdgdesktopportal.so || {
+            echo "missing appdir/usr/plugins/platformthemes/libqxdgdesktopportal.so"
+            exit 1
+          }
+
       - name: Upload release package
         uses: actions/upload-artifact@v4
         with:
