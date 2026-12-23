@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <functional>
 
+#include <QDataStream>
 #include <QDir>
 #include <QFileInfo>
 #include <QLoggingCategory>
@@ -731,8 +732,9 @@ std::optional<QSet<QString>> Game::steamIdsForMigration()
     QSet<QString> ids;
     for (const auto *game : steam->games())
         ids.insert(game->id());
-    // An empty list is only an answer once a scan has read the library, which waits for a Rescan when autoscan is off
-    if (steam->storeRoot().isEmpty() || !ids.isEmpty() || steam->hasPublishedScan())
+    // Only an answer once a scan has read the library, which waits for a Rescan when autoscan is off. Games shown from the
+    // last session don't make one: a game installed since then would be missing.
+    if (steam->storeRoot().isEmpty() || steam->hasPublishedScan())
         return ids;
     return std::nullopt;
 }
@@ -1086,6 +1088,46 @@ const Game::InstallScan &Game::installScan() const
         m_installScan = std::move(scan);
     }
     return *m_installScan;
+}
+
+void Game::save(QDataStream &out) const
+{
+    out << m_id << m_name << m_installDir << m_lastPlayed << m_winePrefix << m_wineBinary << m_flatpakAppId
+        << m_sandboxWinePrefix << m_sandboxWineBinary << m_windowsBuildReason << m_type << m_features << m_cardImage
+        << m_heroImage << m_logoImage << m_icon << m_logoWidth << m_logoHeight << m_logoHPosition << m_logoVPosition
+        << m_canLaunch << m_canOpenSettings << m_valid << m_engine << m_engineVersion;
+
+    out << qint32(m_executables.size());
+    for (auto it = m_executables.cbegin(); it != m_executables.cend(); ++it)
+        out << qint32(it.key()) << it->platform << it->arch << it->executable;
+
+    // Left out, a question about anticheat or upscalers would walk the folder on whichever thread asks
+    const auto &scan = installScan();
+    out << scan.source << scan.unity << scan.godot << scan.hasDataPck << scan.hasOtherPck << scan.anticheat
+        << scan.hasDlssFile << scan.hasFsrFile << scan.hasXessFile;
+}
+
+void Game::load(QDataStream &in)
+{
+    in >> m_id >> m_name >> m_installDir >> m_lastPlayed >> m_winePrefix >> m_wineBinary >> m_flatpakAppId >>
+        m_sandboxWinePrefix >> m_sandboxWineBinary >> m_windowsBuildReason >> m_type >> m_features >> m_cardImage >>
+        m_heroImage >> m_logoImage >> m_icon >> m_logoWidth >> m_logoHeight >> m_logoHPosition >> m_logoVPosition >>
+        m_canLaunch >> m_canOpenSettings >> m_valid >> m_engine >> m_engineVersion;
+
+    qint32 executables = 0;
+    in >> executables;
+    for (qint32 i = 0; i < executables && in.status() == QDataStream::Ok; ++i)
+    {
+        qint32 id = 0;
+        LaunchOption lo;
+        in >> id >> lo.platform >> lo.arch >> lo.executable;
+        m_executables.insert(id, lo);
+    }
+
+    InstallScan scan;
+    in >> scan.source >> scan.unity >> scan.godot >> scan.hasDataPck >> scan.hasOtherPck >> scan.anticheat >>
+        scan.hasDlssFile >> scan.hasFsrFile >> scan.hasXessFile;
+    m_installScan = scan;
 }
 
 QStringList Game::upscalerInputs() const

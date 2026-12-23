@@ -54,6 +54,8 @@ public:
 
     // A short line describing the most important thing about the game's status
     Q_INVOKABLE QString summary(Game *game, int revision = 0) const;
+    // Whether something is being downloaded for the game or put into it. The same as a step with the state "busy".
+    Q_INVOKABLE bool busy(Game *game, int revision = 0) const;
     // For a game no mod can make VR: why, in a sentence or two
     Q_INVOKABLE QString unsupportedReason(Game *game, int revision = 0) const;
 
@@ -114,6 +116,14 @@ public:
     Q_INVOKABLE bool isDownloading(Mod *mod, ModRelease *release, int revision = 0) const;
 
     Q_INVOKABLE void rescanLibraries();
+
+    // Looks at the files a game's status is worked out from, so the kernel has them at hand. The answers above come from
+    // the UI thread, for the whole library at once, and with those files still on a hard drive the window would freeze for
+    // minutes. A scan that reads the game's folder does as much. From any thread.
+    static void readAhead(const Game *game);
+
+    // Whether there are groups and summaries from the last session, for the games Store::showsLastSession() brings back
+    bool knowsLastSession() const { return !m_lastSession.isEmpty(); }
 
     // Setup and installs that were waiting on a game follow the object that replaced it.
     void retargetGames(const QList<Game *> &previous, const QList<Game *> &current);
@@ -199,6 +209,23 @@ private:
     QList<Mod *> compatibleMods(Game *game) const;
     // The game's saved choice of mod, read from the settings once
     QString preferredModSetting(const Game *game) const;
+
+    // What the library shows of a game's status
+    struct LastStatus
+    {
+        QString group;
+        QString summary;
+    };
+    // The last session's answer for a game that is itself from the last session. Working it out means looking at the
+    // game's files, and until the scan has read those that takes the whole library minutes on a hard drive. Null once the
+    // scan has published the game, or when something was done to it since.
+    const LastStatus *lastStatus(const Game *game) const;
+    void loadStatuses();
+    void saveStatuses();
+
+    // By gameKey()
+    QHash<QString, LastStatus> m_lastSession;
+    QTimer *m_saveStatuses = nullptr;
 
     mutable QHash<const Game *, GameCache> m_cache;
     mutable QHash<QString, QString> m_preferredMods;

@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -165,6 +166,8 @@ class EpicGame : public Game
     Q_OBJECT
 
 public:
+    EpicGame() = default;
+
     EpicGame(const QJsonObject &install,
              const CatalogEntry &catalog,
              const QString &dataDir,
@@ -250,6 +253,18 @@ public:
 
     Store store() const override { return Store::Epic; }
 
+    void save(QDataStream &out) const override
+    {
+        Game::save(out);
+        out << m_launchId;
+    }
+
+    void load(QDataStream &in) override
+    {
+        Game::load(in);
+        in >> m_launchId;
+    }
+
     // The launcher starts the game through its own Proton, the same way its Play button does. silent keeps it from
     // raising its window.
     void launch() const override
@@ -326,6 +341,11 @@ Epic *Epic::instance()
 Epic *Epic::create(QQmlEngine *qml, QJSEngine *js)
 {
     return instance();
+}
+
+Game *Epic::emptyGame() const
+{
+    return new EpicGame;
 }
 
 void Epic::prepareScan()

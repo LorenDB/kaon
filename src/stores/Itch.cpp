@@ -78,6 +78,8 @@ class ItchGame : public Game
     Q_OBJECT
 
 public:
+    ItchGame() = default;
+
     ItchGame(const QString &installPath, const QString &wineBinary, const QString &winePrefix, QObject *parent)
         : Game{parent}
     {
@@ -306,6 +308,11 @@ Itch::Itch(QObject *parent)
     : Store{parent, Start::AfterLaunchers}
 {
     discover(true);
+}
+
+Game *Itch::emptyGame() const
+{
+    return new ItchGame;
 }
 
 void Itch::prepareScan()

@@ -59,6 +59,12 @@ public:
     Game::Stores storeFilter() const { return m_storeFilter; }
     QString search() const { return m_search; }
     bool scanning() const { return m_scanning; }
+    // Whether the library can be shown while a scan runs: every store has either finished one, or shows the games it found
+    // last time Kaon ran. False the first time, when stores would fill in one after another.
+    Q_INVOKABLE bool libraryKnown() const;
+    // Whether some games are still the ones the last session found. Nothing has been past their files yet, so a question
+    // about every game's files can take minutes. libraryRevision changes when that is over.
+    Q_INVOKABLE bool showsLastSession() const;
     int libraryRevision() const { return m_libraryRevision; }
     int filterRevision() const { return m_filterRevision; }
     bool filtersActive() const;

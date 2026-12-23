@@ -2,6 +2,7 @@
 
 #include <QBuffer>
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDesktopServices>
 #include <QDir>
 #include <QDirIterator>
@@ -48,6 +49,8 @@ public:
         Amazon,
         Sideload,
     };
+
+    HeroicGame() = default;
 
     HeroicGame(SubStore store,
                const QJsonObject &json,
@@ -489,6 +492,18 @@ public:
 
     Store store() const override { return Store::Heroic; }
 
+    void save(QDataStream &out) const override
+    {
+        Game::save(out);
+        out << m_runner;
+    }
+
+    void load(QDataStream &in) override
+    {
+        Game::load(in);
+        in >> m_runner;
+    }
+
     // Heroic starts the game itself, with the Wine, prefix and launch options set in Heroic. The path form of the URL
     // is the one every Heroic 2.x release understands.
     void launch() const override
@@ -613,6 +628,11 @@ Heroic *Heroic::instance()
 Heroic *Heroic::create(QQmlEngine *qml, QJSEngine *js)
 {
     return instance();
+}
+
+Game *Heroic::emptyGame() const
+{
+    return new HeroicGame;
 }
 
 void Heroic::prepareScan()

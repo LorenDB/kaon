@@ -176,6 +176,8 @@ qt_add_qml_module(kaon
         stores/Heroic.h
         stores/Itch.cpp
         stores/Itch.h
+        stores/LibraryCache.cpp
+        stores/LibraryCache.h
         stores/Steam.cpp
         stores/Steam.h
         stores/Store.cpp

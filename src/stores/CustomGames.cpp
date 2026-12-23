@@ -50,6 +50,8 @@ class CustomGame : public Game
     Q_OBJECT
 
 public:
+    CustomGame() = default;
+
     CustomGame(const QJsonObject &json, const QString &defaultWine, const QString &defaultPrefix, QObject *parent)
         : Game{parent}
     {
@@ -528,6 +530,11 @@ void CustomGames::prepareScan()
     m_defaultWine = Wine::instance()->whichWine();
     m_defaultPrefix = Wine::instance()->defaultWinePrefix();
     m_steamIds = Game::steamIdsForMigration();
+}
+
+Game *CustomGames::emptyGame() const
+{
+    return new CustomGame;
 }
 
 bool CustomGames::readLibrary(QList<Game *> &games)

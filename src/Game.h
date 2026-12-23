@@ -9,6 +9,8 @@
 #include <functional>
 #include <optional>
 
+class QDataStream;
+
 class Game : public QObject
 {
     Q_OBJECT
@@ -209,6 +211,16 @@ public:
     // This is used to detect if a game has fully loaded or if there were errors parsing it.
     bool isValid() const { return m_valid; }
 
+    // Everything the scan found out about this game, for LibraryCache. load() fills in a game made with nothing; check the
+    // stream afterwards. A store whose games hold more than this adds it in both.
+    virtual void save(QDataStream &out) const;
+    virtual void load(QDataStream &in);
+
+    // True for a game shown from LibraryCache until this session's scan has published. What it says was right when Kaon
+    // last ran. Set on the UI thread, and only while no scan of its store runs.
+    bool fromLastSession() const { return m_fromLastSession; }
+    void setFromLastSession(bool state) { m_fromLastSession = state; }
+
     Q_INVOKABLE bool hasValidWine() const;
     // Whether the Wine binary is an arm64 build. x64 Windows programs are emulated under one, and some then look for
     // their files somewhere else.
@@ -283,6 +295,8 @@ protected:
     bool m_valid = false;
 
 private:
+    bool m_fromLastSession = false;
+
     // Where settingsId() pointed before it named the store
     QString legacySettingsId() const { return m_flatpakAppId.isEmpty() ? m_id : m_flatpakAppId + QLatin1Char('/') + m_id; }
 
