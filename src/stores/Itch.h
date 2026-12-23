@@ -25,6 +25,7 @@ private:
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
     void finishScan() final;
+    Game *emptyGame() const final;
 
     QString m_itchRoot;
     QString m_defaultWine;

@@ -1,5 +1,6 @@
 #include "GamesFilterModel.h"
 
+#include <algorithm>
 #include <utility>
 
 #include <QJSEngine>
@@ -261,6 +262,21 @@ QList<Game *> GamesFilterModel::library() const
     for (const auto *store : m_stores)
         list += store->games();
     return list;
+}
+
+bool GamesFilterModel::libraryKnown() const
+{
+    // Without its statuses, showing the last session's library means working all of them out from a cold disk
+    if (showsLastSession() && !GameStatus::instance()->knowsLastSession())
+        return false;
+    return std::all_of(m_stores.cbegin(), m_stores.cend(), [](const Store *store) { return store->knowsGames(); });
+}
+
+bool GamesFilterModel::showsLastSession() const
+{
+    return std::any_of(m_stores.cbegin(), m_stores.cend(), [](const Store *store) {
+        return store->showsLastSession() && store->count() > 0;
+    });
 }
 
 Game *GamesFilterModel::gameByIdentity(int store, const QString &id) const

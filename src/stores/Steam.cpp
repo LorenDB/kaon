@@ -1,6 +1,7 @@
 #include "Steam.h"
 
 #include <QCryptographicHash>
+#include <QDataStream>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -530,6 +531,8 @@ namespace
             const auto files = steamapps.entryList(QDir::Files);
             for (const auto &file : files)
             {
+                if (Store::quitting())
+                    break;
                 if (!file.startsWith("appmanifest_"_L1, Qt::CaseInsensitive) ||
                     !file.endsWith(".acf"_L1, Qt::CaseInsensitive))
                     continue;
@@ -680,6 +683,8 @@ public:
         const auto entries = compatdata.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (const auto &entry : entries)
         {
+            if (Store::quitting())
+                break;
             if (!QFileInfo{entry.filePath() + "/pfx"_L1}.isDir())
                 continue;
             apps.insert(entry.fileName(), {entry.filePath(), QFileInfo{entry.filePath() + "/version"_L1}.lastModified()});
@@ -825,6 +830,8 @@ class SteamGame : public Game
     Q_OBJECT
 
 public:
+    SteamGame() = default;
+
     SteamGame(const QString &steamId,
               const QString &steamDrive,
               const QStringList &libraries,
@@ -1080,6 +1087,18 @@ public:
     }
 
     QString steamRoot() const { return m_steamRoot; }
+
+    void save(QDataStream &out) const override
+    {
+        Game::save(out);
+        out << m_steamRoot;
+    }
+
+    void load(QDataStream &in) override
+    {
+        Game::load(in);
+        in >> m_steamRoot;
+    }
 
 private:
     QString m_steamRoot;
@@ -1453,6 +1472,74 @@ void Steam::prepareScan()
     discover(false);
 }
 
+Game *Steam::emptyGame() const
+{
+    return new SteamGame;
+}
+
+void Steam::saveLibrary(QDataStream &out, const QList<Game *> &) const
+{
+    // Apps with nothing to launch are in here too, so the next start doesn't read those again either. Sorted, so an
+    // unchanged library is saved as the same bytes.
+    auto identities = m_scannedGames.keys();
+    identities.sort();
+    out << qint32(identities.size());
+    for (const auto &identity : std::as_const(identities))
+    {
+        const auto scanned = m_scannedGames.value(identity);
+        out << identity << scanned.inputs << (scanned.game != nullptr);
+        if (scanned.game != nullptr)
+            scanned.game->save(out);
+    }
+}
+
+bool Steam::loadLibrary(QDataStream &in, QList<Game *> &games, bool sameBuild)
+{
+    // Steam has gone since
+    if (m_installs.isEmpty())
+        return true;
+
+    QHash<QString, ScannedGame> scannedGames;
+    qint32 count = 0;
+    in >> count;
+    for (qint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i)
+    {
+        QString identity;
+        ScannedGame scanned;
+        bool hasGame = false;
+        in >> identity >> scanned.inputs >> hasGame;
+        if (hasGame)
+        {
+            games << emptyGame();
+            scanned.game = games.constLast();
+            scanned.game->load(in);
+        }
+        // Without its inputs a game is shown, and read again by the scan
+        if (!sameBuild)
+            scanned.inputs.clear();
+        scannedGames.insert(identity, scanned);
+    }
+    if (in.status() != QDataStream::Ok)
+        return false;
+    m_scannedGames = std::move(scannedGames);
+
+    for (const auto *game : std::as_const(games))
+    {
+        const auto root = static_cast<const SteamGame *>(game)->steamRoot();
+        const auto install = std::find_if(
+            m_installs.begin(), m_installs.end(), [&root](const Install &candidate) { return candidate.path == root; });
+        if (install == m_installs.end())
+            continue;
+        ++install->count;
+        if (game->id() == "250820"_L1)
+            install->hasSteamVR = m_hasSteamVR = true;
+    }
+    if (m_hasSteamVR)
+        emit hasSteamVRChanged(true);
+    emit librariesChanged();
+    return true;
+}
+
 bool Steam::readLibrary(QList<Game *> &games)
 {
     qCDebug(SteamLog) << "Scanning Steam library";
@@ -1590,6 +1677,19 @@ bool Steam::readLibrary(QList<Game *> &games)
         qCInfo(SteamLog) << sharedCopies.size()
                          << "installed apps are in a library more than one Steam client uses. Each is listed once";
 
+    // A Proton build can be removed or come back between two sessions, and nothing in the inputs shows it. Few prefixes are
+    // without one, so those games are simply read again.
+    QHash<QString, bool> wineExists;
+    const auto lostItsWine = [&wineExists](const Game *game) {
+        if (game == nullptr || !game->fromLastSession())
+            return false;
+        const auto wine = game->wineBinary();
+        auto known = wineExists.constFind(wine);
+        if (known == wineExists.cend())
+            known = wineExists.insert(wine, !wine.isEmpty() && QFileInfo{wine}.isFile());
+        return !*known && QFileInfo::exists(game->winePrefix());
+    };
+
     QHash<QString, ScannedGame> scannedGames;
     auto kept = 0;
     auto built = 0;
@@ -1601,6 +1701,9 @@ bool Steam::readLibrary(QList<Game *> &games)
         elapsed.start();
         for (const auto &manifest : client.library.manifests)
         {
+            // Before what this scan found replaces what the last one did
+            if (quitting())
+                return false;
             if (sharedCopies.contains(copyKey(i, manifest.appId)))
                 continue;
 
@@ -1631,7 +1734,8 @@ bool Steam::readLibrary(QList<Game *> &games)
                                          *sections,
                                          client.compat,
                                          client.prefixes);
-                if (!readEverything && !previous.inputs.isEmpty() && previous.inputs == inputs)
+                if (!readEverything && !previous.inputs.isEmpty() && previous.inputs == inputs &&
+                    !lostItsWine(previous.game))
                 {
                     game = previous.game;
                     ++kept;

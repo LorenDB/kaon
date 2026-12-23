@@ -1,22 +1,30 @@
 #include "Store.h"
 
+#include <atomic>
 #include <exception>
 #include <functional>
 
+#include <QCoreApplication>
+#include <QDataStream>
+#include <QElapsedTimer>
 #include <QJSEngine>
 #include <QLoggingCategory>
 #include <QSet>
 #include <QSettings>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QtConcurrent>
 
+#include "GameStatus.h"
 #include "GamesFilterModel.h"
+#include "LibraryCache.h"
 
 Q_LOGGING_CATEGORY(StoreLog, "store")
 
 namespace
 {
+    std::atomic_bool g_quitting = false;
     int g_launchersLeft = 0;
     bool g_launchersReady = false;
     QList<std::function<void()>> g_launcherWaiters;
@@ -27,6 +35,31 @@ namespace
             fn();
         else
             g_launcherWaiters.push_back(fn);
+    }
+
+    // Everything the UI thread is about to work out a status for and hasn't before: games this scan read, and the last
+    // session's, whose folders nothing has looked at yet
+    void readAheadForStatuses(const QList<Game *> &games, const QThread *uiThread)
+    {
+        QList<const Game *> fresh;
+        for (const auto *game : games)
+            if (game->thread() != uiThread || game->fromLastSession())
+                fresh << game;
+        if (fresh.isEmpty())
+            return;
+
+        QElapsedTimer elapsed;
+        elapsed.start();
+        // This is all waiting for disks, and those are quicker when they can pick the order out of several requests
+        QThreadPool pool;
+        pool.setMaxThreadCount(8);
+        QtConcurrent::blockingMap(&pool, fresh, [](const Game *game) {
+            if (!Store::quitting())
+                GameStatus::readAhead(game);
+        });
+        if (elapsed.elapsed() > 1000)
+            qCDebug(StoreLog) << "Reading ahead for the statuses of" << fresh.size() << "games took" << elapsed.elapsed()
+                              << "ms";
     }
 } // namespace
 
@@ -39,6 +72,7 @@ Store::Store(QObject *parent, Start start)
     connect(this, &Store::rowsInserted, this, &Store::countChanged);
     connect(this, &Store::rowsRemoved, this, &Store::countChanged);
     connect(this, &Store::modelReset, this, &Store::countChanged);
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [] { g_quitting = true; });
 
     QSettings settings;
     m_autoscan = settings.value("autoscan"_L1, true).toBool();
@@ -55,6 +89,7 @@ Store::Store(QObject *parent, Start start)
             noteLauncherFinished();
             return;
         }
+        showLastSession();
         if (start == Start::AfterLaunchers)
             runAfterLaunchers([this] { scanStore(); });
         else
@@ -122,6 +157,64 @@ void Store::noteLauncherFinished()
         fn();
 }
 
+bool Store::quitting()
+{
+    return g_quitting;
+}
+
+QString Store::cacheName() const
+{
+    return QString::fromLatin1(metaObject()->className()).toLower();
+}
+
+void Store::saveLibrary(QDataStream &out, const QList<Game *> &games) const
+{
+    out << qint32(games.size());
+    for (const auto *game : games)
+        game->save(out);
+}
+
+bool Store::loadLibrary(QDataStream &in, QList<Game *> &games, bool)
+{
+    qint32 count = 0;
+    in >> count;
+    for (qint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i)
+    {
+        games << emptyGame();
+        games.constLast()->load(in);
+    }
+    return in.status() == QDataStream::Ok;
+}
+
+// Reading a big library takes minutes when its folders are on a hard drive, and hardly any of it changes between two
+// starts. So the games found last time are shown at once, and the first scan swaps in whatever did change.
+void Store::showLastSession()
+{
+    QElapsedTimer elapsed;
+    elapsed.start();
+    const auto saved = LibraryCache::read(cacheName());
+    if (!saved)
+        return;
+
+    QDataStream in{saved->content};
+    in.setVersion(QDataStream::Qt_6_10);
+    QList<Game *> games;
+    if (!loadLibrary(in, games, saved->sameBuild))
+    {
+        qCWarning(StoreLog) << "Could not make sense of the" << metaObject()->className() << "games from the last session";
+        qDeleteAll(games);
+        return;
+    }
+    for (auto *game : std::as_const(games))
+        game->setFromLastSession(true);
+    m_showsLastSession = true;
+    if (games.isEmpty())
+        return;
+    replaceGames(games);
+    qCInfo(StoreLog) << "Showing" << games.size() << metaObject()->className() << "games from the last session, loaded in"
+                     << elapsed.elapsed() << "ms, while the library is read";
+}
+
 void Store::scanAgainIfBusy()
 {
     if (m_activeScan)
@@ -154,6 +247,7 @@ void Store::startScan()
 
         QList<Game *> games;
         auto publish = true;
+        auto failed = false;
         try
         {
             publish = readLibrary(games);
@@ -162,15 +256,41 @@ void Store::startScan()
         {
             qCWarning(StoreLog) << "Library scan failed:" << e.what();
             publish = false;
+            failed = true;
         }
         catch (...)
         {
             qCWarning(StoreLog) << "Library scan failed";
             publish = false;
+            failed = true;
+        }
+
+        // Cut short, and there is no one left to publish to
+        if (quitting())
+            return;
+
+        // Apart from the scan: the store already counts on these games, so nothing here may keep them from being published.
+        // A store that isn't installed is saved as having none.
+        if (!failed)
+        {
+            try
+            {
+                QByteArray content;
+                QDataStream out{&content, QIODevice::WriteOnly};
+                out.setVersion(QDataStream::Qt_6_10);
+                saveLibrary(out, games);
+                LibraryCache::write(cacheName(), content);
+            }
+            catch (...)
+            {
+                qCWarning(StoreLog) << "Could not save the library for the next start";
+            }
         }
 
         // Games the store kept from its last scan already live on the UI thread
         const auto uiThread = thread();
+        if (publish)
+            readAheadForStatuses(games, uiThread);
         for (auto *game : games)
             if (game->thread() != uiThread)
                 game->moveToThread(uiThread);
@@ -179,10 +299,16 @@ void Store::startScan()
         {
             QMetaObject::invokeMethod(
                 this,
-                [this, games] {
+                [this, games, failed] {
                     for (auto *game : games)
                         if (!m_games.contains(game))
                             delete game;
+                    // A scan that broke off says nothing about them, and the store may still count on these objects
+                    if (m_showsLastSession && !failed && !m_games.isEmpty())
+                        replaceGames({});
+                    m_showsLastSession = false;
+                    for (auto *game : std::as_const(m_games))
+                        game->setFromLastSession(false);
                     endScan();
                 },
                 Qt::QueuedConnection);
@@ -193,7 +319,7 @@ void Store::startScan()
     });
 }
 
-void Store::publishScan(const QList<Game *> &games)
+void Store::replaceGames(const QList<Game *> &games)
 {
     Q_ASSERT(QThread::currentThread() == thread());
 
@@ -214,6 +340,15 @@ void Store::publishScan(const QList<Game *> &games)
     for (auto *game : previous)
         if (!kept.contains(game))
             game->deleteLater();
+}
+
+void Store::publishScan(const QList<Game *> &games)
+{
+    // Before the model resets: what listens to that works out the statuses again, and these can be now
+    for (auto *game : games)
+        game->setFromLastSession(false);
+    m_showsLastSession = false;
+    replaceGames(games);
 
     m_published = true;
     finishScan();
@@ -225,6 +360,7 @@ void Store::endScan()
     // Open the gate before clearing our own flag, so a store that was waiting starts in this same turn.
     noteLauncherFinished();
     m_activeScan = false;
+    m_scannedOnce = true;
     if (m_scanAgain)
     {
         m_scanAgain = false;

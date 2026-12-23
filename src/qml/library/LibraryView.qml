@@ -192,9 +192,10 @@ Item {
     }
 
     function regroup() {
-        // The first scan waits until every store has published, so games don't trickle in one library at a time.
-        // A later rescan keeps this grid and only swaps in the new objects, or the cards would point at deleted games.
-        if (GamesFilterModel.scanning && !settled)
+        // The first scan waits until every store has published, so games don't trickle in one library at a time. When the
+        // stores know what they held last time, that is shown until then. A later rescan, or the scan that checks last
+        // time's games, keeps this grid and only swaps in the new objects, or the cards would point at deleted games.
+        if (GamesFilterModel.scanning && !settled && !GamesFilterModel.libraryKnown())
             return;
 
         stale = false;
@@ -209,8 +210,7 @@ Item {
             g[GameStatus.group(game)].push(game);
         groups = g;
         total = games.length;
-        if (!GamesFilterModel.scanning)
-            settled = true;
+        settled = true;
         rebuild();
     }
 

@@ -64,6 +64,9 @@ private:
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
     void finishScan() final;
+    Game *emptyGame() const final;
+    void saveLibrary(QDataStream &out, const QList<Game *> &games) const final;
+    bool loadLibrary(QDataStream &in, QList<Game *> &games, bool sameBuild) final;
     void discover(bool report);
     void ensureLibraryWatch();
     void applyLibraryWatch(const QStringList &paths);
@@ -110,7 +113,8 @@ private:
     QStringList m_scannedWatchPaths;
 
     // What the last scan built each app from, by Steam install and app id. A rescan keeps the Game when that hasn't
-    // changed, instead of walking its install folder again. Only readLibrary() uses this, and scans never overlap.
+    // changed, instead of walking its install folder again. The first scan has the last session's to go by. Only
+    // readLibrary() uses this once scans run, and they never overlap.
     struct ScannedGame
     {
         QByteArray inputs;
