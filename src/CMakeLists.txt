@@ -161,6 +161,8 @@ qt_add_qml_module(kaon
         mods/UevrProfileCatalog.h
         mods/UevrProfiles.cpp
         mods/UevrProfiles.h
+        mods/Uni2VR.cpp
+        mods/Uni2VR.h
         mods/UnrealVrPlugins.cpp
         mods/UnrealVrPlugins.h
         mods/UUVR.cpp

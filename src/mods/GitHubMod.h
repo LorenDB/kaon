@@ -79,7 +79,7 @@ protected:
         CachedReleasesJSON,
     };
     QString path(const Paths p) const;
-    QString pathForRelease(ModRelease *release, const ModRelease::Asset &asset) const;
+    virtual QString pathForRelease(ModRelease *release, const ModRelease::Asset &asset) const;
     // Path of the editable config inside a release zip, such as "vrperfkit.yml". Empty when this mod has none.
     virtual QString shippedConfigMember() const { return {}; }
 

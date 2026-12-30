@@ -224,8 +224,16 @@ void GitHubMod::deleteRelease(ModRelease *release)
     if (!release || !release->downloaded())
         return;
 
+    const auto base = QDir::cleanPath(path(Paths::ReleaseBasePath));
     for (const auto &asset : release->assets())
-        QFile{pathForRelease(release, asset)}.remove();
+    {
+        const auto file = pathForRelease(release, asset);
+        QFile{file}.remove();
+        // Mods that keep each release in a subfolder of ReleaseBasePath (e.g. Uni2VR) leave an empty folder behind
+        const auto dir = QDir::cleanPath(QFileInfo{file}.absolutePath());
+        if (dir.startsWith(base + '/'))
+            QDir{}.rmdir(dir);
+    }
     release->setDownloaded(false);
 }
 

@@ -370,8 +370,8 @@ Flickable {
 
         SwitchRow {
             checked: Launcher.autoAttach
-            detail: "Once the game is running, UEVR injects by itself. When off, Kaon opens the injector after the game's own delay instead, and injection stays manual."
-            text: "Auto-inject UEVR"
+            detail: "Once the game is running, UEVR and Uni2VR open right away to inject by themselves. When off, Kaon waits for the game's delay before opening the injector."
+            text: "Auto-inject VR mods"
 
             onToggled: Launcher.autoAttach = !Launcher.autoAttach
         }

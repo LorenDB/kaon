@@ -42,6 +42,7 @@
 #include "UEVRJoeyhodge.h"
 #include "UUVR.h"
 #include "UevrProfileCatalog.h"
+#include "Uni2VR.h"
 #include "UpdateChecker.h"
 #include "VrEnvironment.h"
 #include "VrOverlay.h"
@@ -173,6 +174,7 @@ int main(int argc, char *argv[])
     UEVRAFW::instance();
     UEVRJoeyhodge::instance();
     UevrProfileCatalog::instance();
+    Uni2VR::instance();
     UUVR::instance();
     UUVRIl2Cpp::instance();
     UUVRLegacy::instance();
