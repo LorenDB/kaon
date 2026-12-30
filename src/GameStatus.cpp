@@ -324,6 +324,7 @@ void GameStatus::invalidate()
     m_cache.clear();
     // Read again too, in case a rescan brought games under keys of their own
     m_preferredMods.clear();
+    m_nativeVrOverrides.clear();
     scheduleChanged();
 }
 
@@ -385,7 +386,7 @@ QString GameStatus::group(Game *game, int) const
         return *cached;
 
     const auto out = [&]() -> QString {
-        if (game->supportsVr())
+        if (usesNativeVr(game))
             return "native"_L1;
         // A mod that fits once the launcher runs another build still has the switch as its first step
         if (!preferredMod(game) && otherBuildMods(game).isEmpty())
@@ -414,6 +415,54 @@ QVariantList GameStatus::steps(Game *game, int) const
         return *cached;
 
     QVariantList out;
+
+    if (usesNativeVr(game))
+    {
+        if (const auto disabled = UnrealVrPlugins::disabled(game); !disabled.isEmpty())
+            out << makeStep("vrPlugins"_L1,
+                            "Built-in VR plugins disabled"_L1,
+                            "%1 %2 disabled for a mod and may stop this game's built-in VR mode from working."_L1.arg(
+                                QLocale{}.createSeparatedList(disabled), disabled.size() == 1 ? "was"_L1 : "were"_L1),
+                            "warn"_L1,
+                            "restoreVrPlugins"_L1,
+                            "Restore"_L1);
+
+        for (const auto mod : vrMods(game))
+        {
+            if (mod->type() != Mod::Type::Installable)
+                continue;
+            if (mod->isBusyForGame(game))
+                out << makeStep(mod->settingsGroup(), mod->displayName(), "Working"_L1, "busy"_L1);
+            else if (mod->isInstalledForGame(game))
+            {
+                const auto installed = mod->releaseInstalledForGame(game);
+                auto step = makeStep(mod->settingsGroup(),
+                                     installed ? mod->releaseTitle(installed) : mod->displayName(),
+                                     "Still installed in the game folder and may get in the way of built-in VR."_L1,
+                                     "warn"_L1);
+                step["secondaryAction"_L1] = "uninstall"_L1;
+                step["secondaryLabel"_L1] = "Uninstall"_L1;
+                out << step;
+            }
+        }
+
+        if (const auto step = launchOptionsStep(game); !step.isEmpty())
+            out << step;
+
+        cacheFor(game).steps = out;
+        return out;
+    }
+
+    if (game->supportsVr() && nativeVrOverridden(game))
+    {
+        auto step = makeStep("nativeVr"_L1,
+                             "Built-in VR ignored"_L1,
+                             hasVrModOption(game) ? "Using a VR mod instead"_L1 : "Ignoring built-in VR"_L1,
+                             "ok"_L1);
+        step["secondaryAction"_L1] = "useNativeVr"_L1;
+        step["secondaryLabel"_L1] = "Use built-in VR"_L1;
+        out << step;
+    }
 
     const auto build = modBuild(game);
     if (build)
@@ -623,9 +672,9 @@ QVariantList GameStatus::steps(Game *game, int) const
 QList<Mod *> GameStatus::modsWithLaunchOptions(Game *game) const
 {
     QList<Mod *> mods;
-    // A game with its own VR mode isn't played with a mod, even where one would fit its engine. And until a mod is in
+    // A game using its own VR mode isn't played with a mod, even where one would fit its engine. And until a mod is in
     // the game, there is nothing for launch options to load.
-    if (const auto mod = game->supportsVr() ? nullptr : preferredMod(game);
+    if (const auto mod = usesNativeVr(game) ? nullptr : preferredMod(game);
         mod && (mod->type() == Mod::Type::Launchable || mod->isInstalledForGame(game)))
         mods << mod;
     for (const auto mod : extraMods(game))
@@ -779,7 +828,7 @@ QVariantMap GameStatus::vrEnvironmentStep(Game *game) const
     // that setup, so there is nothing Kaon-specific to warn about there.
     if (!game || !startedByKaon(game))
         return {};
-    if (game->supportsVr() || game->noWindowsSupport())
+    if (usesNativeVr(game) || game->noWindowsSupport())
         return {};
     // Only when the mod runs in the game's Windows build. One that runs natively has no Wine in the way.
     if (const auto build = modBuild(game); !build || build->platform != Game::Platform::Windows || !preferredMod(game))
@@ -1153,6 +1202,90 @@ void GameStatus::setPreferredMod(Game *game, Mod *mod)
     invalidateGame(game);
 }
 
+bool GameStatus::nativeVrOverridden(Game *game, int) const
+{
+    if (!game || !game->supportsVr())
+        return false;
+    const auto key = gameKey(game);
+    if (const auto it = m_nativeVrOverrides.constFind(key); it != m_nativeVrOverrides.cend())
+        return *it;
+    QSettings settings;
+    settings.beginGroup("overrideNativeVr"_L1);
+    const bool value = settings.value(key, false).toBool();
+    m_nativeVrOverrides.insert(key, value);
+    return value;
+}
+
+bool GameStatus::usesNativeVr(const Game *game) const
+{
+    return game && game->supportsVr() && !nativeVrOverridden(const_cast<Game *>(game));
+}
+
+void GameStatus::setNativeVrOverridden(Game *game, bool overridden)
+{
+    if (!game || !game->supportsVr())
+        return;
+    if (nativeVrOverridden(game) == overridden)
+        return;
+
+    const auto key = gameKey(game);
+    QSettings settings;
+    settings.beginGroup("overrideNativeVr"_L1);
+    if (overridden)
+        settings.setValue(key, true);
+    else
+        settings.remove(key);
+    m_nativeVrOverrides.insert(key, overridden);
+
+    if (!overridden)
+    {
+        if (m_setUpGame == game)
+        {
+            m_setUpGame.clear();
+            m_setUpPicker.clear();
+            m_setUpLastKey.clear();
+        }
+        // Switching back to the game's own VR mode needs any Unreal VR plugins Kaon disabled for a mod back in place.
+        if (const auto disabled = UnrealVrPlugins::disabled(game); !disabled.isEmpty())
+        {
+            if (UnrealVrPlugins::restore(game))
+                emit noticed("Restored built-in VR plugins (%1) for %2"_L1.arg(QLocale{}.createSeparatedList(disabled),
+                                                                               game->name()));
+            else
+                emit actionFailed("Couldn't restore the VR plugins"_L1,
+                                  "Kaon couldn't rename a folder in %1's Engine/Binaries/ThirdParty. Its log has the "
+                                  "details: %2"_L1.arg(game->name(), kaonLogPathForDisplay()));
+        }
+    }
+
+    invalidateGame(game);
+}
+
+bool GameStatus::hasVrModOption(Game *game, int) const
+{
+    if (!game)
+        return false;
+    return !vrMods(game).isEmpty() || !otherBuildMods(game).isEmpty();
+}
+
+QString GameStatus::revertNativeVrWarning(Game *game, int) const
+{
+    if (!game)
+        return {};
+
+    QStringList installed;
+    for (const auto mod : vrMods(game))
+        if (mod->type() == Mod::Type::Installable && mod->isInstalledForGame(game))
+            installed << mod->displayName();
+    if (installed.isEmpty())
+        return {};
+
+    return "%1 %2 still installed in this game and may get in the way of its built-in VR mode. Uninstall %3 if built-in "
+           "VR doesn't work."_L1.arg(QLocale{}.createSeparatedList(installed),
+                                     installed.size() == 1 ? "is"_L1 : "are"_L1,
+                                     installed.size() == 1 ? "it"_L1 : "them"_L1);
+}
+
 QList<Mod *> GameStatus::extraMods(Game *game) const
 {
     QList<Mod *> list;
@@ -1467,6 +1600,8 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
         openSteamProperties(game);
     else if (action == "rescan"_L1)
         rescanLibraries();
+    else if (action == "useNativeVr"_L1)
+        setNativeVrOverridden(game, false);
     else if (action == "disableVrPlugins"_L1 || action == "restoreVrPlugins"_L1)
     {
         const bool disabling = action == "disableVrPlugins"_L1;

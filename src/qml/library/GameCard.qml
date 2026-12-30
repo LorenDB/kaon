@@ -116,9 +116,9 @@ Item {
             spacing: 4
 
             Repeater {
-                model: card.game ? [card.game.type === Game.Demo ? "Demo" : "", card.game.vrOnly ? "VR only" : ""].filter(t
-                                                                                                                          => t !== "") :
-                                   []
+                model: card.game ? [card.game.type === Game.Demo ? "Demo" : "", card.game.vrOnly && !GameStatus.nativeVrOverridden(card.game,
+                                                                                                                                   GameStatus.revision)
+                                    ? "VR only" : ""].filter(t => t !== "") : []
 
                 Rectangle {
                     required property string modelData

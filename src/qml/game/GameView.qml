@@ -15,11 +15,11 @@ Item {
     // The mod the card on the right shows. It holds on to the last one while there is none, so that the card's bindings
     // have something to read until its loader has taken the card away.
     property Mod cardMod: null
-    // The checks the list shows. A game that needs no mod has no checklist, but a tool switched on for it can still ask
-    // for launch options.
+    // The checks the list shows. A game with no VR mod only shows tool launch options and any native-VR override.
+    // A native-VR game's steps already only list what matters to it (tool launch options or leftovers from modding).
     readonly property var checklist: {
-        if (group === "native" || group === "none")
-            return steps.filter(s => s.key === "launchOptions");
+        if (group === "none")
+            return steps.filter(s => s.key === "launchOptions" || s.key === "nativeVr");
         return steps;
     }
     // Installed mods that put a config file in the game. revision keeps this live across installs.
@@ -159,12 +159,25 @@ Item {
             Nav.notify("Removed profile for " + g.name);
     }
 
-    // The second button on a check. Taking a mod out of the game asks first.
+    // The second button on a check. Taking a mod out of the game asks first, as does reverting to built-in VR while an
+    // installable VR mod is still in the game.
     function runSecondary(step) {
         if (!game)
             return;
         const action = step.secondaryAction;
         const key = step.key;
+        if (action === "useNativeVr") {
+            const warning = GameStatus.revertNativeVrWarning(game, GameStatus.revision);
+            if (warning === "") {
+                GameStatus.runStep(game, key, true);
+                return;
+            }
+            const gameName = game.name;
+            const later = finder();
+            Nav.confirm("Use built-in VR for " + gameName + "?", warning, "Use built-in VR", () => runStepNow(later(), gameName,
+                                                                                                              key), false);
+            return;
+        }
         if (action !== "uninstall" && action !== "repair") {
             GameStatus.runStep(game, key, true);
             return;
@@ -401,8 +414,9 @@ Item {
                 spacing: 4
 
                 Repeater {
-                    model: view.game ? [view.game.type === Game.Demo ? "Demo" : "", view.game.vrOnly ? "VR only" : ""].filter(
-                                           t => t !== "") : []
+                    model: view.game ? [view.game.type === Game.Demo ? "Demo" : "", view.game.vrOnly && !GameStatus.nativeVrOverridden(view.game,
+                                                                                                                                       GameStatus.revision)
+                                        ? "VR only" : ""].filter(t => t !== "") : []
 
                     Rectangle {
                         required property string modelData
@@ -498,7 +512,7 @@ Item {
                 width: body.wide && side.visible ? body.width * 0.56 : body.width
 
                 VText {
-                    bottomPadding: 12
+                    bottomPadding: view.group === "native" ? 6 : 12
                     color: Theme.glassMuted
                     font.pixelSize: 14
                     lineHeight: 1.4
@@ -509,6 +523,23 @@ Item {
                     visible: view.group === "native" || view.group === "none"
                     width: parent.width
                     wrapMode: Text.Wrap
+                }
+
+                // For games whose built-in VR mode is broken, unimplemented, or unwanted: let the user ignore it and
+                // use a mod instead.
+                Column {
+                    bottomPadding: checklistRepeater.count > 0 ? 12 : 0
+                    visible: view.group === "native" && view.game !== null
+                    width: parent.width
+
+                    VButton {
+                        quiet: true
+                        small: true
+                        text: view.game !== null && GameStatus.hasVrModOption(view.game, GameStatus.revision)
+                              ? "Built-in VR not working? Use a mod instead" : "Built-in VR not working? Ignore it"
+
+                        onClicked: GameStatus.setNativeVrOverridden(view.game, true)
+                    }
                 }
 
                 // P2:CE (Steam 440000) has experimental VR that Steam doesn't advertise: it runs with -vr.
@@ -627,7 +658,7 @@ Item {
                                     Led {
                                         anchors.verticalCenter: parent.verticalCenter
                                         blinking: row.modelData.state === "busy"
-                                        color: Theme.stepLed(row.modelData.state)
+                                        color: row.key === "nativeVr" ? Theme.ledBlue : Theme.stepLed(row.modelData.state)
                                         size: 9
                                         x: 18
                                     }
@@ -681,7 +712,7 @@ Item {
                                         spacing: 6
 
                                         VButton {
-                                            quiet: row.passed
+                                            quiet: row.passed && row.key !== "nativeVr"
                                             small: true
                                             text: row.modelData.secondaryLabel ?? ""
                                             visible: !!row.modelData.secondaryAction

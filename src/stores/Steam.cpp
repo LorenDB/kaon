@@ -1537,9 +1537,10 @@ bool Steam::readLibrary(QList<Game *> &games)
     const auto recordGroups = records.childGroups();
     const auto hasRecords = [&](qsizetype i, const QString &appId) {
         const auto id = copySettingsId(i, appId);
-        // The preferred mod is keyed by store as well, as GameStatus spells it, and uevrConfigOwner holds one value per
-        // game rather than a group
-        if (records.contains("preferredMod/Steam/"_L1 + id) || records.contains("uevrConfigOwner/"_L1 + id))
+        // The preferred mod and native-VR override are keyed by store as well, as GameStatus spells them, and
+        // uevrConfigOwner holds one value per game rather than a group
+        if (records.contains("preferredMod/Steam/"_L1 + id) || records.contains("overrideNativeVr/Steam/"_L1 + id) ||
+            records.contains("uevrConfigOwner/"_L1 + id))
             return true;
         for (const auto &group : recordGroups)
         {

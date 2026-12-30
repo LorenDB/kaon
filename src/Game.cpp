@@ -662,9 +662,11 @@ bool Game::migrateSettingsIds(Store store,
     if (settings.value(marker).toBool())
         return true;
 
-    // Mod groups, and uevrConfigOwner, which holds a key per game. preferredMod is keyed by store as well.
+    // Mod groups, and uevrConfigOwner, which holds a key per game. preferredMod and overrideNativeVr are keyed by store
+    // as well.
     auto groups = settings.childGroups();
     groups.removeAll("preferredMod"_L1);
+    groups.removeAll("overrideNativeVr"_L1);
     groups.removeAll("settingsIdMigration"_L1);
 
     // An id spelled like one of these would take that store's new records along with its own

@@ -62,6 +62,16 @@ public:
     Q_INVOKABLE Mod *preferredMod(Game *game, int revision = 0) const;
     Q_INVOKABLE void setPreferredMod(Game *game, Mod *mod);
 
+    // Per-game override for games whose store metadata reports a built-in VR mode (either broken, unimplemented, or
+    // unwanted). When set, Kaon treats the game as moddable instead of putting it in the "native" group.
+    Q_INVOKABLE bool nativeVrOverridden(Game *game, int revision = 0) const;
+    Q_INVOKABLE void setNativeVrOverridden(Game *game, bool overridden);
+    // Whether Kaon has at least one VR mod for this game (on its current build or another build it ships)
+    Q_INVOKABLE bool hasVrModOption(Game *game, int revision = 0) const;
+    // Before switching an overridden game back to its built-in VR mode: names any installable VR mods still in the
+    // game folder. Empty when nothing installed will get in the way.
+    Q_INVOKABLE QString revertNativeVrWarning(Game *game, int revision = 0) const;
+
     // Compatible mods that don't provide VR and aren't needed by the preferred mod, like add-ons
     QList<Mod *> extraMods(Game *game) const;
     // The same mods as rows for the game page, one map each: mod, on, working, enabled and detail
@@ -199,9 +209,12 @@ private:
     QList<Mod *> compatibleMods(Game *game) const;
     // The game's saved choice of mod, read from the settings once
     QString preferredModSetting(const Game *game) const;
+    // True when this game should be treated as using its own built-in VR mode
+    bool usesNativeVr(const Game *game) const;
 
     mutable QHash<const Game *, GameCache> m_cache;
     mutable QHash<QString, QString> m_preferredMods;
+    mutable QHash<QString, bool> m_nativeVrOverrides;
     // By mod: the games it was busy with at its last busyChanged, so only those whose state changed are forgotten
     QHash<const Mod *, QSet<QString>> m_busyGames;
 
