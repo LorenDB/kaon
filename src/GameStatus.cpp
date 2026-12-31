@@ -61,6 +61,11 @@ namespace
         return step;
     }
 
+    bool stillChecking(const Game *game)
+    {
+        return game && game->awaitingLibraryCheck();
+    }
+
     QString launcherName(const Game *game)
     {
         switch (game->store())
@@ -500,6 +505,8 @@ QString GameStatus::group(Game *game, int) const
         return "none"_L1;
     if (const auto *last = lastStatus(game))
         return last->group;
+    if (stillChecking(game))
+        return "setup"_L1;
     if (const auto &cached = cacheFor(game).group)
         return *cached;
 
@@ -529,6 +536,11 @@ QVariantList GameStatus::steps(Game *game, int) const
 {
     if (!game)
         return {};
+    if (stillChecking(game))
+        return {makeStep("libraryCheck"_L1,
+                         "Checking the library"_L1,
+                         "Kaon is reading this game's files again. Play and setup wait until that finishes."_L1,
+                         "wait"_L1)};
     if (const auto &cached = cacheFor(game).steps)
         return *cached;
 
@@ -976,6 +988,8 @@ QString GameStatus::summary(Game *game, int) const
         return {};
     if (const auto *last = lastStatus(game))
         return last->summary;
+    if (stillChecking(game))
+        return "Checking the library"_L1;
     if (const auto &cached = cacheFor(game).summary)
         return *cached;
     const auto out = summaryOf(game);
@@ -1060,7 +1074,7 @@ QString GameStatus::summaryOf(Game *game) const
 
 QString GameStatus::unsupportedReason(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return {};
     if (const auto missing = missingBuilds(game); missing.toInt() != 0)
         return "Kaon's VR mods work with a game's %1 build, and %2 only ships for %3."_L1.arg(
@@ -1092,7 +1106,7 @@ Game::Platforms GameStatus::missingBuilds(const Game *game) const
 QList<Mod *> GameStatus::otherBuildMods(Game *game) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).otherBuildMods)
         return *cached;
@@ -1203,6 +1217,8 @@ QVariantMap GameStatus::platformStep(Game *game, const ModBuild &build) const
 
 QList<Mod *> GameStatus::compatibleMods(Game *game) const
 {
+    if (stillChecking(game))
+        return {};
     if (const auto &cached = cacheFor(game).compatibleMods)
         return *cached;
     QList<Mod *> list;
@@ -1216,7 +1232,7 @@ QList<Mod *> GameStatus::compatibleMods(Game *game) const
 QList<Mod *> GameStatus::vrMods(Game *game, int) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).vrMods)
         return *cached;
@@ -1246,7 +1262,7 @@ QString GameStatus::preferredModSetting(const Game *game) const
 
 Mod *GameStatus::preferredMod(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return nullptr;
     if (const auto &cached = cacheFor(game).preferredMod)
         return *cached;
@@ -1288,7 +1304,7 @@ void GameStatus::setPreferredMod(Game *game, Mod *mod)
 QList<Mod *> GameStatus::extraMods(Game *game) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).extraMods)
         return *cached;
@@ -1346,7 +1362,7 @@ QVariantList GameStatus::tools(Game *game, int) const
 
 void GameStatus::toggleTool(Game *game, Mod *mod)
 {
-    if (!game || !mod || mod->isBusyForGame(game))
+    if (!game || !mod || mod->isBusyForGame(game) || stillChecking(game))
         return;
 
     if (const auto hold = mod->installHoldReason(game); !hold.isEmpty())
@@ -1362,17 +1378,17 @@ void GameStatus::toggleTool(Game *game, Mod *mod)
 
 bool GameStatus::isInstalled(Mod *mod, Game *game, int) const
 {
-    return mod && game && mod->isInstalledForGame(game);
+    return mod && game && !stillChecking(game) && mod->isInstalledForGame(game);
 }
 
 ModRelease *GameStatus::installedRelease(Mod *mod, Game *game, int) const
 {
-    return mod && game ? mod->releaseInstalledForGame(game) : nullptr;
+    return mod && game && !stillChecking(game) ? mod->releaseInstalledForGame(game) : nullptr;
 }
 
 bool GameStatus::usesLaunchDelay(Game *game, int) const
 {
-    if (!game || !game->canLaunch())
+    if (!game || !game->canLaunch() || stillChecking(game))
         return false;
     const auto mod = preferredMod(game);
     // With auto-attach there is no countdown, so the delay has nothing to set
@@ -1381,7 +1397,7 @@ bool GameStatus::usesLaunchDelay(Game *game, int) const
 
 QString GameStatus::launchOptions(const Game *game) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return {};
 
     QStringList parts;
@@ -1435,7 +1451,7 @@ void GameStatus::showKaonLog()
 
 bool GameStatus::canPullUevrLogs(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return false;
     const auto applies = [](Mod *mod) { return mod->supportsPlugins(); };
     for (const auto mod : vrMods(game))
@@ -1562,7 +1578,7 @@ QList<Mod *> GameStatus::allMods() const
 QString GameStatus::uninstallWarning(Game *game, const QString &key) const
 {
     const auto mod = modForKey(key);
-    if (!game || !mod)
+    if (!game || !mod || stillChecking(game))
         return {};
 
     const auto preferred = preferredMod(game);
@@ -1587,6 +1603,11 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
 {
     if (!game)
         return;
+    if (stillChecking(game))
+    {
+        emit noticed("Kaon is still checking %1. Setup waits until that finishes."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
     m_lastSession.remove(gameKey(game));
 
     const auto step = findStep(game, key);
@@ -1667,6 +1688,8 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
 
 bool GameStatus::canSetUp(Game *game, int) const
 {
+    if (stillChecking(game))
+        return false;
     for (const auto &value : steps(game))
     {
         const auto step = value.toMap();
@@ -1680,6 +1703,8 @@ bool GameStatus::canSetUp(Game *game, int) const
 
 void GameStatus::setUp(Game *game)
 {
+    if (stillChecking(game))
+        return;
     m_setUpGame = game;
     m_setUpPicker.clear();
     m_setUpLastKey.clear();
@@ -1729,6 +1754,11 @@ void GameStatus::installForGame(Game *game, Mod *mod)
 {
     if (!game || !mod)
         return;
+    if (stillChecking(game))
+    {
+        emit noticed("Kaon is still checking %1. Setup waits until that finishes."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
     m_lastSession.remove(gameKey(game));
 
     const auto release = mod->currentRelease();

@@ -1,5 +1,7 @@
 #include "CustomGames.h"
 
+#include <stdexcept>
+
 #include <QDateTime>
 #include <QDir>
 #include <QFile>
@@ -133,6 +135,8 @@ public:
 
     void launch() const override
     {
+        if (awaitingLibraryCheck())
+            return;
         if (!m_executables.isEmpty())
             launchExecutable(m_executables.first());
     }
@@ -550,7 +554,7 @@ bool CustomGames::readLibrary(QList<Game *> &games)
         if (!readConfigArray(path, &arr))
         {
             Aptabase::instance()->track("failed-loading-custom-games-bug");
-            return false;
+            throw std::runtime_error("Could not read the custom games list");
         }
     }
 

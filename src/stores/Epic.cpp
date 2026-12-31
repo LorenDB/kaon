@@ -269,7 +269,7 @@ public:
     // raising its window.
     void launch() const override
     {
-        if (m_launchId.isEmpty())
+        if (awaitingLibraryCheck() || m_launchId.isEmpty())
             return;
         QUrl url{"com.epicgames.launcher://apps/"_L1};
         url.setPath('/'_L1 + QString::fromLatin1(QUrl::toPercentEncoding(m_launchId)), QUrl::StrictMode);

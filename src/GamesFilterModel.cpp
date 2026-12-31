@@ -112,6 +112,10 @@ void GamesFilterModel::registerStore(Store *store)
     connect(store, &QAbstractItemModel::modelReset, this, note);
     connect(store, &QAbstractItemModel::rowsInserted, this, [note](const QModelIndex &, int, int) { note(); });
     connect(store, &QAbstractItemModel::rowsRemoved, this, [note](const QModelIndex &, int, int) { note(); });
+    connect(store, &Store::knowsGamesChanged, this, [this, note] {
+        note();
+        scheduleGamesChanged();
+    });
     updateScanning();
 }
 

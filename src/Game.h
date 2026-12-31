@@ -48,6 +48,8 @@ class Game : public QObject
     // We can't always perform actions depending on what store the games are from.
     Q_PROPERTY(bool canLaunch READ canLaunch CONSTANT FINAL)
     Q_PROPERTY(bool canOpenSettings READ canOpenSettings CONSTANT FINAL)
+    // True while this object is last session's copy and the scan that checks it is still running
+    Q_PROPERTY(bool fromLastSession READ fromLastSession NOTIFY fromLastSessionChanged FINAL)
 
 public:
     enum Engine
@@ -219,7 +221,9 @@ public:
     // True for a game shown from LibraryCache until this session's scan has published. What it says was right when Kaon
     // last ran. Set on the UI thread, and only while no scan of its store runs.
     bool fromLastSession() const { return m_fromLastSession; }
-    void setFromLastSession(bool state) { m_fromLastSession = state; }
+    void setFromLastSession(bool state);
+    // True while last session's copy is on show and a library scan is still checking it. Status, launch and installs wait.
+    bool awaitingLibraryCheck() const;
 
     Q_INVOKABLE bool hasValidWine() const;
     // Whether the Wine binary is an arm64 build. x64 Windows programs are emulated under one, and some then look for
@@ -247,6 +251,7 @@ public:
 signals:
     void winePrefixExistsChanged(bool state);
     void wineBinaryChanged(QString path);
+    void fromLastSessionChanged();
 
 protected:
     explicit Game(QObject *parent = nullptr);

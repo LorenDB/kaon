@@ -1078,6 +1078,8 @@ public:
 
     void launch() const override
     {
+        if (awaitingLibraryCheck())
+            return;
         qCInfo(SteamLog) << "Launching" << m_id;
         const auto url = "steam://launch/"_L1 + m_id;
         if (m_flatpakAppId.isEmpty())

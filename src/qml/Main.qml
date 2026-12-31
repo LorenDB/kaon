@@ -14,7 +14,7 @@ ApplicationWindow {
     // A game with a mod installed into it starts in VR however it is launched, so there is no flat launch to offer.
     // Without a mod there is only one way to start the game, and the notch button is it.
     readonly property bool canPlayFlat: inGame && game.canLaunch && (group === "ready" || group === "setup") &&
-                                        !staticVrInstalled
+                                        !staticVrInstalled && !(game.fromLastSession && GamesFilterModel.scanning)
 
     readonly property bool downloading: DownloadManager.downloading && !DownloadManager.background
     // A read-only field, like the launch options, has no use for the arrow and paging keys
@@ -85,6 +85,10 @@ ApplicationWindow {
     }
 
     function playFlat() {
+        if (game.fromLastSession && GamesFilterModel.scanning) {
+            Nav.notify("Kaon is still checking " + game.name + ". Play waits until that finishes.", "warn");
+            return;
+        }
         game.launch();
         Nav.notify("Starting " + game.name + " without VR");
     }
@@ -1167,6 +1171,8 @@ ApplicationWindow {
                 return (addPage.item as AddGameView)?.valid ?? false;
             if (!root.inGame || root.launching)
                 return true;
+            if (root.game.fromLastSession && GamesFilterModel.scanning)
+                return false;
             if (root.group === "setup")
                 return canSetUp || (root.openStep !== undefined && root.openStep.state !== "busy" && !!root.openStep.action);
             if (root.group === "none")

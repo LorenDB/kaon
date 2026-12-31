@@ -264,6 +264,8 @@ public:
 
     void launch() const override
     {
+        if (awaitingLibraryCheck())
+            return;
         if (const auto exe = defaultExecutable())
             launchExecutable(*exe);
     }

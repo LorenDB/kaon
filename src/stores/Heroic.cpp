@@ -508,6 +508,8 @@ public:
     // is the one every Heroic 2.x release understands.
     void launch() const override
     {
+        if (awaitingLibraryCheck())
+            return;
         const QUrl url{"heroic://launch/%1/%2"_L1.arg(m_runner, QString::fromLatin1(QUrl::toPercentEncoding(m_id)))};
         qCInfo(HeroicLog) << "Launching" << url.toString();
         if (m_flatpakAppId.isEmpty())

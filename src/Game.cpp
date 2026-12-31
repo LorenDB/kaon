@@ -18,6 +18,7 @@
 
 #include "Aptabase.h"
 #include "GameStatus.h"
+#include "GamesFilterModel.h"
 #include "LaunchOptions.h"
 #include "Steam.h"
 #include "Wine.h"
@@ -868,8 +869,26 @@ const Game::LaunchOption *Game::defaultExecutable() const
     return nullptr;
 }
 
+void Game::setFromLastSession(bool state)
+{
+    if (m_fromLastSession == state)
+        return;
+    m_fromLastSession = state;
+    emit fromLastSessionChanged();
+}
+
+bool Game::awaitingLibraryCheck() const
+{
+    return m_fromLastSession && GamesFilterModel::instance()->scanning();
+}
+
 void Game::launchExecutable(const LaunchOption &lo) const
 {
+    if (awaitingLibraryCheck())
+    {
+        qCInfo(GameLaunchLog) << "Not launching" << m_name << "until the library scan finishes";
+        return;
+    }
     qCInfo(GameLaunchLog) << "Launching" << lo.executable;
 
     const auto options = LaunchOptions::parse(GameStatus::instance()->launchOptions(this));

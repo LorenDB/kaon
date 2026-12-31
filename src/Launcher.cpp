@@ -81,6 +81,12 @@ void Launcher::play(Game *game)
 {
     if (!game || m_phase == Countdown || m_phase == WaitingForGame)
         return;
+    if (game->awaitingLibraryCheck())
+    {
+        emit GameStatus::instance()->noticed("Kaon is still checking %1. Play waits until that finishes."_L1.arg(game->name()),
+                                             "warn"_L1);
+        return;
+    }
 
     const auto status = GameStatus::instance();
     const auto group = status->group(game);

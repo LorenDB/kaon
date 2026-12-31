@@ -84,12 +84,12 @@ Store::Store(QObject *parent, Start start)
 
     // Don't you just love how constructors can't call virtual functions?
     QTimer::singleShot(0, this, [this, start] {
+        showLastSession();
         if (!m_autoscan)
         {
             noteLauncherFinished();
             return;
         }
-        showLastSession();
         if (start == Start::AfterLaunchers)
             runAfterLaunchers([this] { scanStore(); });
         else
@@ -208,11 +208,15 @@ void Store::showLastSession()
     for (auto *game : std::as_const(games))
         game->setFromLastSession(true);
     m_showsLastSession = true;
-    if (games.isEmpty())
-        return;
-    replaceGames(games);
-    qCInfo(StoreLog) << "Showing" << games.size() << metaObject()->className() << "games from the last session, loaded in"
-                     << elapsed.elapsed() << "ms, while the library is read";
+    if (!games.isEmpty())
+    {
+        replaceGames(games);
+        qCInfo(StoreLog) << "Showing" << games.size() << metaObject()->className()
+                         << "games from the last session, loaded in" << elapsed.elapsed()
+                         << "ms, while the library is read";
+    }
+    // An empty cache still makes this store known. Without a signal the library can wait for the scan to finish.
+    emit knowsGamesChanged();
 }
 
 void Store::scanAgainIfBusy()
@@ -303,12 +307,16 @@ void Store::startScan()
                     for (auto *game : games)
                         if (!m_games.contains(game))
                             delete game;
-                    // A scan that broke off says nothing about them, and the store may still count on these objects
-                    if (m_showsLastSession && !failed && !m_games.isEmpty())
-                        replaceGames({});
-                    m_showsLastSession = false;
-                    for (auto *game : std::as_const(m_games))
-                        game->setFromLastSession(false);
+                    // A failed scan says nothing about last session's games. Keep them, and keep using the saved
+                    // statuses: working those out from disk would freeze the window.
+                    if (!failed || !m_showsLastSession)
+                    {
+                        if (m_showsLastSession && !m_games.isEmpty())
+                            replaceGames({});
+                        m_showsLastSession = false;
+                        for (auto *game : std::as_const(m_games))
+                            game->setFromLastSession(false);
+                    }
                     endScan();
                 },
                 Qt::QueuedConnection);
@@ -352,6 +360,7 @@ void Store::publishScan(const QList<Game *> &games)
 
     m_published = true;
     finishScan();
+    emit knowsGamesChanged();
     endScan();
 }
 

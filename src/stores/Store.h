@@ -47,6 +47,8 @@ public:
 signals:
     void countChanged();
     void scanningChanged();
+    // The store now knows what it held, from the last session or from a scan. An empty cache still counts.
+    void knowsGamesChanged();
 
 protected:
     enum class Start
