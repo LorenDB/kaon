@@ -102,9 +102,10 @@ Flickable {
         if (!saved.hideUnowned || !mod.gameSpecific)
             return true;
         // Read these so the list is built again when a scan publishes. A scan that hasn't published yet has nothing
-        // to match against, and hiding now would clear the list and fill it back in a moment later.
+        // to match against, and hiding now would clear the list and fill it back in a moment later. Games from the last
+        // session are no better: a mod may look for its game's files, and those can still be on a disk that is asleep.
         const revision = GamesFilterModel.libraryRevision;
-        if (GamesFilterModel.scanning && revision === 0)
+        if (GamesFilterModel.scanning && (revision === 0 || GamesFilterModel.showsLastSession()))
             return true;
         for (const game of GamesFilterModel.library())
             if (mod.targetsGame(game))

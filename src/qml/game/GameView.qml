@@ -25,7 +25,7 @@ Item {
     // Installed mods that put a config file in the game. revision keeps this live across installs.
     readonly property var configMods: {
         const revision = GameStatus.revision;
-        if (!game)
+        if (!game || game.fromLastSession && GamesFilterModel.scanning)
             return [];
         return GameStatus.allMods().filter(mod => ModConfigs.available(mod, game, revision));
     }
@@ -48,6 +48,8 @@ Item {
     readonly property string statusLine: {
         if (!game)
             return "";
+        if (game.fromLastSession && GamesFilterModel.scanning)
+            return "Checking this game's files";
         if (group === "ready" && mod) {
             // Only the mod's own options are worth a warning up here; a tool's are in the list below
             if (mod.launchOptions !== "" && steps.some(s => s.key === "launchOptions" && s.state === "warn"))
@@ -110,6 +112,10 @@ Item {
     function openMod(m) {
         if (!game || !m || !canOpenMod)
             return;
+        if (game.fromLastSession && GamesFilterModel.scanning) {
+            Nav.notify("Kaon is still checking " + game.name + ". Setup waits until that finishes.", "warn");
+            return;
+        }
         openCooldown.restart();
         m.launchMod(game);
     }

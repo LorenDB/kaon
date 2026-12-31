@@ -44,6 +44,7 @@ private:
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
     void finishScan() final;
+    Game *emptyGame() const final;
     void discover(bool report);
 
     QString m_heroicRoot;

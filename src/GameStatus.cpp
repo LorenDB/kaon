@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <iterator>
 
+#include <QDataStream>
 #include <QDesktopServices>
 #include <QDir>
 #include <QElapsedTimer>
@@ -13,6 +14,7 @@
 #include <QHash>
 #include <QLocale>
 #include <QLoggingCategory>
+#include <QMap>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSettings>
@@ -30,6 +32,7 @@
 #include "Itch.h"
 #include "LaunchOptions.h"
 #include "Launcher.h"
+#include "LibraryCache.h"
 #include "ModsFilterModel.h"
 #include "Steam.h"
 #include "UEVRAFW.h"
@@ -56,6 +59,11 @@ namespace
             step["actionLabel"_L1] = actionLabel;
         }
         return step;
+    }
+
+    bool stillChecking(const Game *game)
+    {
+        return game && game->awaitingLibraryCheck();
     }
 
     QString launcherName(const Game *game)
@@ -180,6 +188,8 @@ GameStatus *GameStatus::instance()
 GameStatus::GameStatus(QObject *parent)
     : QObject{parent}
 {
+    loadStatuses();
+
     auto dm = DownloadManager::instance();
     connect(dm, &DownloadManager::downloadingChanged, this, [this, dm] {
         // Anything still pending once the queue is empty failed without reporting it
@@ -341,10 +351,82 @@ void GameStatus::invalidateGame(const Game *game)
     const auto prefix = game->winePrefix();
     const auto folder = game->installDir();
     m_cache.remove(game);
+    m_lastSession.remove(gameKey(game));
     for (const auto other : GamesFilterModel::instance()->library())
         if ((!prefix.isEmpty() && other->winePrefix() == prefix) || (!folder.isEmpty() && other->installDir() == folder))
+        {
             m_cache.remove(other);
+            m_lastSession.remove(gameKey(other));
+        }
     scheduleChanged();
+}
+
+const GameStatus::LastStatus *GameStatus::lastStatus(const Game *game) const
+{
+    if (!game->fromLastSession())
+        return nullptr;
+    const auto known = m_lastSession.constFind(gameKey(game));
+    return known == m_lastSession.cend() ? nullptr : &*known;
+}
+
+void GameStatus::loadStatuses()
+{
+    if (const auto saved = LibraryCache::read("statuses"_L1))
+    {
+        QDataStream in{saved->content};
+        in.setVersion(QDataStream::Qt_6_10);
+        qint32 count = 0;
+        in >> count;
+        for (qint32 i = 0; i < count && in.status() == QDataStream::Ok; ++i)
+        {
+            QString key;
+            LastStatus status;
+            in >> key >> status.group >> status.summary;
+            m_lastSession.insert(key, status);
+        }
+        if (in.status() != QDataStream::Ok)
+            m_lastSession.clear();
+    }
+
+    m_saveStatuses = new QTimer{this};
+    m_saveStatuses->setSingleShot(true);
+    // Long enough for a burst of changes to pass, e.g. the release lists that come in at startup
+    m_saveStatuses->setInterval(5000);
+    connect(m_saveStatuses, &QTimer::timeout, this, &GameStatus::saveStatuses);
+    connect(this, &GameStatus::changed, m_saveStatuses, qOverload<>(&QTimer::start));
+    connect(qApp, &QCoreApplication::aboutToQuit, this, [this] {
+        if (m_saveStatuses->isActive())
+            saveStatuses();
+    });
+}
+
+void GameStatus::saveStatuses()
+{
+    const auto library = GamesFilterModel::instance()->library();
+    // Games still on show from the last session have nothing newer to say
+    if (GamesFilterModel::instance()->scanning() ||
+        std::any_of(library.cbegin(), library.cend(), [](const Game *game) { return game->fromLastSession(); }))
+    {
+        m_saveStatuses->start();
+        return;
+    }
+
+    QElapsedTimer elapsed;
+    elapsed.start();
+    // Sorted, so the same statuses are saved as the same bytes
+    QMap<QString, LastStatus> statuses;
+    for (auto *game : library)
+        statuses.insert(gameKey(game), {group(game), summary(game)});
+
+    QByteArray content;
+    QDataStream out{&content, QIODevice::WriteOnly};
+    out.setVersion(QDataStream::Qt_6_10);
+    out << qint32(statuses.size());
+    for (auto it = statuses.cbegin(); it != statuses.cend(); ++it)
+        out << it.key() << it->group << it->summary;
+    LibraryCache::write("statuses"_L1, content);
+    if (elapsed.elapsed() > 100)
+        qCDebug(GameStatusLog) << "Saving every status took" << elapsed.elapsed() << "ms";
 }
 
 GameStatus::GameCache &GameStatus::cacheFor(Game *game) const
@@ -378,10 +460,54 @@ void GameStatus::scheduleChanged()
     });
 }
 
+void GameStatus::readAhead(const Game *game)
+{
+    // Not the checks themselves: mods keep track of releases and installs on the UI thread. Listing a folder answers for
+    // every file a mod may look for in it, and most of those aren't there. The results are thrown away.
+    const auto list = [](const QString &dir, const QStringList &below = {}) {
+        const auto names = QDir{dir}.entryList(QDir::AllEntries | QDir::Hidden | QDir::System | QDir::NoDotAndDotDot);
+        for (const auto &name : names)
+            if (below.contains(name, Qt::CaseInsensitive))
+                QDir{dir + '/' + name}.entryInfoList(QDir::AllEntries | QDir::NoDotAndDotDot);
+    };
+
+    game->installedPlatforms();
+    for (const auto &root : game->layoutRoots())
+    {
+        list(root, {"bin"_L1, "BepInEx"_L1});
+        list(root + "/bin/x64"_L1);
+        list(root + "/BepInEx/core"_L1);
+        list(root + "/BepInEx/plugins"_L1);
+        QFileInfo::exists(root + "/GameAssembly.dll"_L1);
+    }
+    for (const auto &dir : game->unrealBinaryDirs())
+        list(dir);
+    if (game->engine() == Game::Engine::Unreal)
+    {
+        UnrealVrPlugins::present(game);
+        UnrealVrPlugins::disabled(game);
+    }
+
+    if (game->noWindowsSupport() || game->winePrefix().isEmpty())
+        return;
+    const auto prefix = game->winePrefix();
+    game->hasValidWine();
+    for (const auto name : {"/system.reg"_L1, "/user.reg"_L1, "/dosdevices/c:"_L1, "/drive_c/Kaon/OpenXR-CAS"_L1})
+        QFileInfo::exists(prefix + name);
+    const auto dotnet = prefix + "/drive_c/Program Files/dotnet"_L1;
+    list(dotnet, {"host"_L1, "shared"_L1});
+    for (const auto name : {"/host/fxr"_L1, "/shared/Microsoft.NETCore.App"_L1, "/shared/Microsoft.WindowsDesktop.App"_L1})
+        list(dotnet + name);
+}
+
 QString GameStatus::group(Game *game, int) const
 {
     if (!game)
         return "none"_L1;
+    if (const auto *last = lastStatus(game))
+        return last->group;
+    if (stillChecking(game))
+        return "setup"_L1;
     if (const auto &cached = cacheFor(game).group)
         return *cached;
 
@@ -411,6 +537,11 @@ QVariantList GameStatus::steps(Game *game, int) const
 {
     if (!game)
         return {};
+    if (stillChecking(game))
+        return {makeStep("libraryCheck"_L1,
+                         "Checking the library"_L1,
+                         "Kaon is reading this game's files again. Play and setup wait until that finishes."_L1,
+                         "wait"_L1)};
     if (const auto &cached = cacheFor(game).steps)
         return *cached;
 
@@ -904,11 +1035,26 @@ QString GameStatus::summary(Game *game, int) const
 {
     if (!game)
         return {};
+    if (const auto *last = lastStatus(game))
+        return last->summary;
+    if (stillChecking(game))
+        return "Checking the library"_L1;
     if (const auto &cached = cacheFor(game).summary)
         return *cached;
     const auto out = summaryOf(game);
     cacheFor(game).summary = out;
     return out;
+}
+
+bool GameStatus::busy(Game *game, int) const
+{
+    // Starting something for a game forgets what the last session said about it
+    if (!game || lastStatus(game))
+        return false;
+    const auto checks = steps(game);
+    return std::any_of(checks.cbegin(), checks.cend(), [](const QVariant &step) {
+        return step.toMap().value("state"_L1).toString() == "busy"_L1;
+    });
 }
 
 QString GameStatus::summaryOf(Game *game) const
@@ -977,7 +1123,7 @@ QString GameStatus::summaryOf(Game *game) const
 
 QString GameStatus::unsupportedReason(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return {};
     if (const auto missing = missingBuilds(game); missing.toInt() != 0)
         return "Kaon's VR mods work with a game's %1 build, and %2 only ships for %3."_L1.arg(
@@ -1009,7 +1155,7 @@ Game::Platforms GameStatus::missingBuilds(const Game *game) const
 QList<Mod *> GameStatus::otherBuildMods(Game *game) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).otherBuildMods)
         return *cached;
@@ -1120,6 +1266,8 @@ QVariantMap GameStatus::platformStep(Game *game, const ModBuild &build) const
 
 QList<Mod *> GameStatus::compatibleMods(Game *game) const
 {
+    if (stillChecking(game))
+        return {};
     if (const auto &cached = cacheFor(game).compatibleMods)
         return *cached;
     QList<Mod *> list;
@@ -1133,7 +1281,7 @@ QList<Mod *> GameStatus::compatibleMods(Game *game) const
 QList<Mod *> GameStatus::vrMods(Game *game, int) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).vrMods)
         return *cached;
@@ -1163,7 +1311,7 @@ QString GameStatus::preferredModSetting(const Game *game) const
 
 Mod *GameStatus::preferredMod(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return nullptr;
     if (const auto &cached = cacheFor(game).preferredMod)
         return *cached;
@@ -1289,7 +1437,7 @@ QString GameStatus::revertNativeVrWarning(Game *game, int) const
 QList<Mod *> GameStatus::extraMods(Game *game) const
 {
     QList<Mod *> list;
-    if (!game)
+    if (!game || stillChecking(game))
         return list;
     if (const auto &cached = cacheFor(game).extraMods)
         return *cached;
@@ -1347,7 +1495,7 @@ QVariantList GameStatus::tools(Game *game, int) const
 
 void GameStatus::toggleTool(Game *game, Mod *mod)
 {
-    if (!game || !mod || mod->isBusyForGame(game))
+    if (!game || !mod || mod->isBusyForGame(game) || stillChecking(game))
         return;
 
     if (const auto hold = mod->installHoldReason(game); !hold.isEmpty())
@@ -1363,17 +1511,17 @@ void GameStatus::toggleTool(Game *game, Mod *mod)
 
 bool GameStatus::isInstalled(Mod *mod, Game *game, int) const
 {
-    return mod && game && mod->isInstalledForGame(game);
+    return mod && game && !stillChecking(game) && mod->isInstalledForGame(game);
 }
 
 ModRelease *GameStatus::installedRelease(Mod *mod, Game *game, int) const
 {
-    return mod && game ? mod->releaseInstalledForGame(game) : nullptr;
+    return mod && game && !stillChecking(game) ? mod->releaseInstalledForGame(game) : nullptr;
 }
 
 bool GameStatus::usesLaunchDelay(Game *game, int) const
 {
-    if (!game || !game->canLaunch())
+    if (!game || !game->canLaunch() || stillChecking(game))
         return false;
     const auto mod = preferredMod(game);
     // With auto-attach there is no countdown, so the delay has nothing to set
@@ -1382,7 +1530,7 @@ bool GameStatus::usesLaunchDelay(Game *game, int) const
 
 QString GameStatus::launchOptions(const Game *game) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return {};
 
     QStringList parts;
@@ -1436,7 +1584,7 @@ void GameStatus::showKaonLog()
 
 bool GameStatus::canPullUevrLogs(Game *game, int) const
 {
-    if (!game)
+    if (!game || stillChecking(game))
         return false;
     const auto applies = [](Mod *mod) { return mod->supportsPlugins(); };
     for (const auto mod : vrMods(game))
@@ -1563,7 +1711,7 @@ QList<Mod *> GameStatus::allMods() const
 QString GameStatus::uninstallWarning(Game *game, const QString &key) const
 {
     const auto mod = modForKey(key);
-    if (!game || !mod)
+    if (!game || !mod || stillChecking(game))
         return {};
 
     const auto preferred = preferredMod(game);
@@ -1588,6 +1736,12 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
 {
     if (!game)
         return;
+    if (stillChecking(game))
+    {
+        emit noticed("Kaon is still checking %1. Setup waits until that finishes."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
+    m_lastSession.remove(gameKey(game));
 
     const auto step = findStep(game, key);
     const auto action = step.value(secondary ? "secondaryAction"_L1 : "action"_L1).toString();
@@ -1669,6 +1823,8 @@ void GameStatus::runStep(Game *game, const QString &key, bool secondary)
 
 bool GameStatus::canSetUp(Game *game, int) const
 {
+    if (stillChecking(game))
+        return false;
     for (const auto &value : steps(game))
     {
         const auto step = value.toMap();
@@ -1682,6 +1838,8 @@ bool GameStatus::canSetUp(Game *game, int) const
 
 void GameStatus::setUp(Game *game)
 {
+    if (stillChecking(game))
+        return;
     m_setUpGame = game;
     m_setUpPicker.clear();
     m_setUpLastKey.clear();
@@ -1731,6 +1889,12 @@ void GameStatus::installForGame(Game *game, Mod *mod)
 {
     if (!game || !mod)
         return;
+    if (stillChecking(game))
+    {
+        emit noticed("Kaon is still checking %1. Setup waits until that finishes."_L1.arg(game->name()), "warn"_L1);
+        return;
+    }
+    m_lastSession.remove(gameKey(game));
 
     const auto release = mod->currentRelease();
     if (!release)
@@ -1786,7 +1950,8 @@ QList<Game *> GameStatus::outdatedGames(Mod *mod, int) const
     // fit has nothing to update: installing there would find no executable to go in for.
     for (const auto game : GamesFilterModel::instance()->library())
     {
-        if (!compatibleMods(game).contains(mod))
+        // Told apart by the game's files, so this waits until the scan has been past them. The revision changes then.
+        if (lastStatus(game) || !compatibleMods(game).contains(mod))
             continue;
         const auto known = cacheFor(game).outdated.value(mod);
         const auto older = known ? *known : mod->updateForGame(game) != nullptr;

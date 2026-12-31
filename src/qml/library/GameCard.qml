@@ -5,7 +5,7 @@ import dev.lorendb.kaon
 Item {
     id: card
 
-    readonly property bool busy: game ? GameStatus.steps(game, GameStatus.revision).some(s => s.state === "busy") : false
+    readonly property bool busy: GameStatus.busy(game, GameStatus.revision)
     property real cardWidth: 132
     // From the row's ListModel. A rescan swaps in the new object without making the card again.
     required property Game game
