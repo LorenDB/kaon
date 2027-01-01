@@ -698,9 +698,17 @@ std::optional<QList<AppInfoVDF::SectionData>> AppInfoVDF::parseApp(AppId_t appId
     return parseBinaryVdf(bytes + it->offset, it->size, m_fileVersion >= Version41, m_data.constData(), m_strings);
 }
 
+void AppInfoVDF::hold()
+{
+    QMutexLocker lock{&appInfoMutex()};
+    ++m_holds;
+}
+
 void AppInfoVDF::release()
 {
     QMutexLocker lock{&appInfoMutex()};
+    if (m_holds > 0 && --m_holds > 0)
+        return;
     m_data = {};
     m_strings = {};
     m_legacyApps = {};
@@ -775,7 +783,7 @@ QDateTime AppInfoVDF::latestModified(const QString &steamRoot)
     return newest;
 }
 
-AppInfoVDF *AppInfoVDF::loadForSteamRoot(const QString &steamRoot)
+AppInfoVDF *AppInfoVDF::loadForSteamRoot(const QString &steamRoot, bool hold)
 {
     if (steamRoot.isEmpty())
         return nullptr;
@@ -793,18 +801,18 @@ AppInfoVDF *AppInfoVDF::loadForSteamRoot(const QString &steamRoot)
     {
         // Both can coexist when switching between Steam Beta and Stable; prefer whichever Steam wrote last.
         const bool preferSharded = shardedMtime >= legacyInfo.lastModified();
-        if (auto *primary = load(preferSharded ? shardedPath : legacyPath))
+        if (auto *primary = load(preferSharded ? shardedPath : legacyPath, hold))
             return primary;
-        return load(preferSharded ? legacyPath : shardedPath);
+        return load(preferSharded ? legacyPath : shardedPath, hold);
     }
     if (hasSharded)
-        return load(shardedPath);
+        return load(shardedPath, hold);
     if (hasLegacy)
-        return load(legacyPath);
+        return load(legacyPath, hold);
     return nullptr;
 }
 
-AppInfoVDF *AppInfoVDF::load(const QString &path)
+AppInfoVDF *AppInfoVDF::load(const QString &path, bool hold)
 {
     QMutexLocker lock{&appInfoMutex()};
     if (path.isEmpty() || !QFileInfo::exists(path))
@@ -819,7 +827,11 @@ AppInfoVDF *AppInfoVDF::load(const QString &path)
         if (library->m_appInfoPath == canonical)
         {
             library->refresh();
-            return library->isValid() ? library : nullptr;
+            if (!library->isValid())
+                return nullptr;
+            if (hold)
+                ++library->m_holds;
+            return library;
         }
     }
 
@@ -835,6 +847,8 @@ AppInfoVDF *AppInfoVDF::load(const QString &path)
         qCInfo(VDFLog) << "Loaded sharded appinfo" << canonical << "version" << library->m_fileVersion;
     else
         qCInfo(VDFLog) << "Loaded appinfo" << canonical << "version" << library->m_fileVersion;
+    if (hold)
+        ++library->m_holds;
     return library;
 }
 

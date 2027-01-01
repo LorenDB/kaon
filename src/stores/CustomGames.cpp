@@ -1,5 +1,6 @@
 #include "CustomGames.h"
 
+#include <memory>
 #include <stdexcept>
 
 #include <QDateTime>
@@ -539,6 +540,44 @@ void CustomGames::prepareScan()
 Game *CustomGames::emptyGame() const
 {
     return new CustomGame;
+}
+
+// Like itch's library, this one is read after Steam's, which can take minutes
+std::function<Store::GameCheck()> CustomGames::gameCheck(const Game *game)
+{
+    const auto wine = Wine::instance()->whichWine();
+    // Wine may still turn up in one of the launchers' libraries
+    if (wine.isEmpty())
+        return {};
+
+    const auto id = game->id();
+    const auto cg = dynamic_cast<const CustomGame *>(game);
+    const auto exe = cg ? cg->executable() : QString{};
+    if (id.isEmpty() && exe.isEmpty())
+        return {};
+
+    return [this, id, exe, wine, prefix = Wine::instance()->defaultWinePrefix()]() -> GameCheck {
+        QJsonArray arr;
+        {
+            QMutexLocker lock{&m_configMutex};
+            if (!readConfigArray(configFilePath(), &arr))
+                return {};
+        }
+        for (const auto &value : std::as_const(arr))
+        {
+            const auto json = value.toObject();
+            const bool match = !id.isEmpty() ? (json["id"_L1].toString() == id) :
+                                               (json["id"_L1].toString().isEmpty() &&
+                                                QFileInfo{json["executable"_L1].toString()}.absoluteFilePath() == exe);
+            if (match)
+            {
+                auto now = std::make_unique<CustomGame>(json, wine, prefix, nullptr);
+                if (now->isValid())
+                    return {.game = now.release()};
+            }
+        }
+        return {};
+    };
 }
 
 bool CustomGames::readLibrary(QList<Game *> &games)

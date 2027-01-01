@@ -26,6 +26,7 @@ private:
     bool readLibrary(QList<Game *> &games) final;
     void finishScan() final;
     Game *emptyGame() const final;
+    std::function<GameCheck()> gameCheck(const Game *game) final;
 
     QString m_itchRoot;
     QString m_defaultWine;

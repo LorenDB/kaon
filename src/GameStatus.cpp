@@ -361,6 +361,12 @@ void GameStatus::invalidateGame(const Game *game)
     scheduleChanged();
 }
 
+void GameStatus::refreshGame(const Game *game)
+{
+    m_cache.remove(game);
+    scheduleChanged();
+}
+
 const GameStatus::LastStatus *GameStatus::lastStatus(const Game *game) const
 {
     if (!game->fromLastSession())

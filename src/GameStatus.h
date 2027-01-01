@@ -138,6 +138,9 @@ public:
     // Setup and installs that were waiting on a game follow the object that replaced it.
     void retargetGames(const QList<Game *> &previous, const QList<Game *> &current);
 
+    // That game was checked and is as it was last time, so its status can be worked out now
+    void refreshGame(const Game *game);
+
 signals:
     void changed();
     void chooseExecutable(GameExecutablePickerModel *model);

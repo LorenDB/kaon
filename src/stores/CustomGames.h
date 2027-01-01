@@ -42,6 +42,7 @@ private:
     void prepareScan() final;
     bool readLibrary(QList<Game *> &games) final;
     Game *emptyGame() const final;
+    std::function<GameCheck()> gameCheck(const Game *game) final;
 
     QString m_defaultWine;
     QString m_defaultPrefix;

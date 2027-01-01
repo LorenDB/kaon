@@ -93,6 +93,8 @@ public:
     Q_INVOKABLE QList<Game *> library() const;
     // Ignores search and filters, so an open game can be found again after a rescan replaces its object
     Q_INVOKABLE Game *gameByIdentity(int store, const QString &id) const;
+    // For the game the player opened. See Store::checkFirst().
+    Q_INVOKABLE void checkFirst(Game *game);
 
     // A store is about to drop its previous Game objects. Point launches and setup at the replacements first,
     // then tell QML once the model itself has swapped, so both sides change together.

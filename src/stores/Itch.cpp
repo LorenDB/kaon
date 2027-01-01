@@ -1,5 +1,7 @@
 #include "Itch.h"
 
+#include <memory>
+
 #include <QBuffer>
 #include <QCryptographicHash>
 #include <QDir>
@@ -324,6 +326,29 @@ void Itch::prepareScan()
     m_defaultPrefix = Wine::instance()->defaultWinePrefix();
     m_steamIds = Game::steamIdsForMigration();
     m_settingsIdsWaiting = false;
+}
+
+// This library is read after Steam's, which can take minutes, so a game the player opened gains the most here
+std::function<Store::GameCheck()> Itch::gameCheck(const Game *game)
+{
+    const auto wine = Wine::instance()->whichWine();
+    // Wine may still turn up in one of the launchers' libraries
+    if (m_itchRoot.isEmpty() || wine.isEmpty())
+        return {};
+
+    return [id = game->id(),
+            installDir = game->installDir(),
+            dbPath = m_itchRoot + "/db/butler.db"_L1,
+            wine,
+            prefix = Wine::instance()->defaultWinePrefix()]() -> GameCheck {
+        if (!QFileInfo{installDir + "/.itch/receipt.json.gz"_L1}.isFile())
+            return {};
+        const ItchDbSession session{dbPath};
+        auto now = std::make_unique<ItchGame>(installDir, wine, prefix, nullptr);
+        if (!now->isValid() || now->id() != id)
+            return {};
+        return {.game = now.release()};
+    };
 }
 
 bool Itch::readLibrary(QList<Game *> &games)

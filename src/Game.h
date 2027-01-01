@@ -6,6 +6,7 @@
 #include <QStringList>
 #include <QVersionNumber>
 
+#include <atomic>
 #include <functional>
 #include <optional>
 
@@ -219,7 +220,7 @@ public:
     virtual void load(QDataStream &in);
 
     // True for a game shown from LibraryCache until this session's scan has published. What it says was right when Kaon
-    // last ran. Set on the UI thread, and only while no scan of its store runs.
+    // last ran. Set on the UI thread, also while a scan runs: Store::checkFirst() may be done with a game before the scan.
     bool fromLastSession() const { return m_fromLastSession; }
     void setFromLastSession(bool state);
     // True while last session's copy is on show and a library scan is still checking it. Status, launch and installs wait.
@@ -300,7 +301,7 @@ protected:
     bool m_valid = false;
 
 private:
-    bool m_fromLastSession = false;
+    std::atomic_bool m_fromLastSession = false;
 
     // Where settingsId() pointed before it named the store
     QString legacySettingsId() const { return m_flatpakAppId.isEmpty() ? m_id : m_flatpakAppId + QLatin1Char('/') + m_id; }

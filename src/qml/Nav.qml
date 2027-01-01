@@ -192,6 +192,7 @@ QtObject {
         gameId = g.settingsId;
         gameStore = g.store;
         view = "game";
+        GamesFilterModel.checkFirst(g);
     }
 
     function openModConfig(mod) {
