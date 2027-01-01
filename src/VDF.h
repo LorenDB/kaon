@@ -70,11 +70,11 @@ public:
 
     static AppInfoVDF *instance();
     // Load one Steam install's appinfo cache, handling both legacy appcache/appinfo.vdf (v39-v41)
-    // and sharded appcache/appinfo/ (v42).
-    static AppInfoVDF *loadForSteamRoot(const QString &steamRoot);
+    // and sharded appcache/appinfo/ (v42). When hold is true, also acquires a hold under the same lock.
+    static AppInfoVDF *loadForSteamRoot(const QString &steamRoot, bool hold = false);
     // Load a specific appinfo.vdf file or sharded appinfo directory. The same canonical path
     // returns the library already loaded.
-    static AppInfoVDF *load(const QString &path);
+    static AppInfoVDF *load(const QString &path, bool hold = false);
     // Latest modification time across appcache/appinfo.vdf and any v42 shard files under steamRoot.
     static QDateTime latestModified(const QString &steamRoot);
 

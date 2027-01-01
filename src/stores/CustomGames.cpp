@@ -550,7 +550,13 @@ std::function<Store::GameCheck()> CustomGames::gameCheck(const Game *game)
     if (wine.isEmpty())
         return {};
 
-    return [this, id = game->id(), wine, prefix = Wine::instance()->defaultWinePrefix()]() -> GameCheck {
+    const auto id = game->id();
+    const auto cg = dynamic_cast<const CustomGame *>(game);
+    const auto exe = cg ? cg->executable() : QString{};
+    if (id.isEmpty() && exe.isEmpty())
+        return {};
+
+    return [this, id, exe, wine, prefix = Wine::instance()->defaultWinePrefix()]() -> GameCheck {
         QJsonArray arr;
         {
             QMutexLocker lock{&m_configMutex};
@@ -559,7 +565,11 @@ std::function<Store::GameCheck()> CustomGames::gameCheck(const Game *game)
         }
         for (const auto &value : std::as_const(arr))
         {
-            if (const auto json = value.toObject(); json["id"_L1].toString() == id)
+            const auto json = value.toObject();
+            const bool match = !id.isEmpty() ? (json["id"_L1].toString() == id) :
+                                               (json["id"_L1].toString().isEmpty() &&
+                                                QFileInfo{json["executable"_L1].toString()}.absoluteFilePath() == exe);
+            if (match)
             {
                 auto now = std::make_unique<CustomGame>(json, wine, prefix, nullptr);
                 if (now->isValid())

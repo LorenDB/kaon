@@ -64,15 +64,18 @@ namespace
     }
 
     // Threads of its own. Library scans can hold all of the global pool's, and this is for not waiting for them.
+    QPointer<QThreadPool> g_checkPool;
+
     QThreadPool *checkPool()
     {
         // A child of the application, which waits for what still runs when it goes away
-        static const auto pool = [] {
+        if (!g_checkPool)
+        {
             auto p = new QThreadPool{qApp};
             p->setMaxThreadCount(4);
-            return p;
-        }();
-        return pool;
+            g_checkPool = p;
+        }
+        return g_checkPool;
     }
 
     QByteArray savedGame(const Game *game)
@@ -123,6 +126,8 @@ Store::~Store()
 {
     if (m_scanFuture.isRunning())
         m_scanFuture.waitForFinished();
+    if (g_checkPool)
+        g_checkPool->waitForDone();
 }
 
 int Store::rowCount(const QModelIndex &parent) const
@@ -301,6 +306,12 @@ void Store::checkFirst(Game *game)
                 now.reset();
                 unchanged = false;
             }
+            catch (...)
+            {
+                qCWarning(StoreLog) << "Could not check" << name << "ahead of the library scan";
+                now.reset();
+                unchanged = false;
+            }
             if (quitting())
                 return;
 
@@ -312,11 +323,12 @@ void Store::checkFirst(Game *game)
                 now.reset();
             else if (now)
                 now->moveToThread(uiThread);
+            auto handoff = std::make_shared<std::unique_ptr<Game>>(std::move(now));
             QMetaObject::invokeMethod(
                 this,
-                [this, id, was, game = now.release(), unchanged] {
+                [this, id, was, handoff, unchanged] {
                     m_checking.remove(id);
-                    finishCheck(was, game, unchanged);
+                    finishCheck(was, handoff->release(), unchanged);
                 },
                 Qt::QueuedConnection);
         });
@@ -350,7 +362,7 @@ void Store::finishCheck(const QPointer<Game> &was, Game *now, bool unchanged)
 
     m_checked << now;
     // The scan reads the old one to see what changed, and may hand it back
-    m_replaced.insert(was, now);
+    m_replaced.insert(was, {now, false});
     if (!m_activeScan)
         dropReplaced();
 }
@@ -363,16 +375,28 @@ void Store::keepCheckedGames(QList<Game *> &games)
         for (auto *game : std::as_const(games))
             if (checked && game != checked && game->settingsId() == checked->settingsId() &&
                 savedGame(game) == savedGame(checked))
-                m_replaced.insert(game, checked);
-    for (auto *&game : games)
-        game = m_replaced.value(game, game);
+                m_replaced.insert(game, {checked, true});
+    QList<Game *> kept;
+    kept.reserve(games.size());
+    for (auto *game : std::as_const(games))
+    {
+        if (const auto it = m_replaced.constFind(game); it != m_replaced.cend())
+        {
+            if (it->game)
+                kept << it->game;
+        }
+        else
+            kept << game;
+    }
+    games = std::move(kept);
 }
 
 void Store::dropReplaced()
 {
     for (auto it = m_replaced.cbegin(); it != m_replaced.cend(); ++it)
     {
-        gameReplaced(it.key(), it.value());
+        Game *replacement = it->game && m_games.contains(it->game) ? it->game.data() : nullptr;
+        gameReplaced(it.key(), replacement, replacement != nullptr && it->sameState);
         it.key()->deleteLater();
     }
     m_replaced.clear();
@@ -446,11 +470,9 @@ void Store::startScan()
         {
             QMetaObject::invokeMethod(
                 this,
-                [this, games, failed]() mutable {
-                    for (auto *&game : games)
-                        game = m_replaced.value(game, game);
+                [this, games, failed] {
                     for (auto *game : std::as_const(games))
-                        if (!m_games.contains(game))
+                        if (!m_replaced.contains(game) && !m_games.contains(game))
                             delete game;
                     // A failed scan says nothing about last session's games. Keep them, and keep using the saved
                     // statuses: working those out from disk would freeze the window.

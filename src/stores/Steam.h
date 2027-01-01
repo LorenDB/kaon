@@ -69,7 +69,7 @@ private:
     void saveLibrary(QDataStream &out, const QList<Game *> &games) const final;
     bool loadLibrary(QDataStream &in, QList<Game *> &games, bool sameBuild) final;
     std::function<GameCheck()> gameCheck(const Game *game) final;
-    void gameReplaced(const Game *previous, Game *now) final;
+    void gameReplaced(const Game *previous, Game *now, bool sameState) final;
     void discover(bool report);
     void ensureLibraryWatch();
     void applyLibraryWatch(const QStringList &paths);

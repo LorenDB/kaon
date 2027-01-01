@@ -95,8 +95,9 @@ protected:
     // UI thread. Returns what reads that game again on a worker thread, where a scan may be running beside it: take along
     // everything it needs from here. Without one, games of this store wait for its scan.
     virtual std::function<GameCheck()> gameCheck(const Game *) { return {}; }
-    // UI thread, while no scan of this store runs. previous is about to be deleted, and now is on show in its place.
-    virtual void gameReplaced(const Game *, Game *) {}
+    // UI thread, while no scan of this store runs. previous is about to be deleted, and now is on show in its place (or
+    // null if it has also left the model). sameState is true when previous and now describe the same game state.
+    virtual void gameReplaced(const Game *, Game *, bool) {}
 
     // A game with nothing in it, for load() to fill. From any thread.
     virtual Game *emptyGame() const = 0;
@@ -128,8 +129,14 @@ private:
     QSet<QString> m_checking;
     // Games on show that checkFirst() is done with, until a scan publishes. The player can remove one before that.
     QList<QPointer<Game>> m_checked;
+    struct Replaced
+    {
+        QPointer<Game> game;
+        // True when the scan's object and the checked one say the same thing, so inputs from the old one still match
+        bool sameState = false;
+    };
     // Games that left the model while a scan may still use them, and what is on show instead
-    QHash<Game *, Game *> m_replaced;
+    QHash<Game *, Replaced> m_replaced;
     bool m_autoscan = true;
     bool m_scanning = false;
     bool m_published = false;

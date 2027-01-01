@@ -67,7 +67,7 @@ namespace
 
     constexpr AppId_t SteamPlayManifests = 891390;
 
-    CompatTools readValveCompatTools(AppInfoVDF *library)
+    CompatTools readValveCompatTools(AppInfoVDF *library, bool log = true)
     {
         CompatTools compat;
         if (!library)
@@ -75,8 +75,10 @@ namespace
         const auto sections = library->parseApp(SteamPlayManifests);
         if (!sections)
         {
-            qCWarning(SteamLog) << "No Steam Play manifests in appinfo cache. Only compatibility tools chosen in a game's"
-                                << "Steam properties will be detected";
+            if (log)
+                qCWarning(SteamLog) << "No Steam Play manifests in appinfo cache. Only compatibility tools chosen in a "
+                                       "game's"
+                                    << "Steam properties will be detected";
             return compat;
         }
 
@@ -115,12 +117,13 @@ namespace
             }
         }
 
-        qCInfo(SteamLog) << "Steam Play manifests list" << compat.tools.size() << "compatibility tool names and"
-                         << compat.valveDefaults.size() << "per-game defaults";
+        if (log)
+            qCInfo(SteamLog) << "Steam Play manifests list" << compat.tools.size() << "compatibility tool names and"
+                             << compat.valveDefaults.size() << "per-game defaults";
         return compat;
     }
 
-    void readChosenCompatTools(const QString &steamRoot, CompatTools &compat)
+    void readChosenCompatTools(const QString &steamRoot, CompatTools &compat, bool log = true)
     {
         const auto path = steamRoot + "/config/config.vdf"_L1;
         std::ifstream file{path.toStdString()};
@@ -128,7 +131,9 @@ namespace
         const auto config = file.is_open() ? tyti::vdf::read(file, &parsed) : tyti::vdf::object{};
         if (!parsed)
         {
-            qCWarning(SteamLog) << "Could not read" << path << "- compatibility tools chosen in Steam will not be detected";
+            if (log)
+                qCWarning(SteamLog) << "Could not read" << path
+                                    << "- compatibility tools chosen in Steam will not be detected";
             return;
         }
 
@@ -141,8 +146,9 @@ namespace
             });
             if (child == node->childs.cend())
             {
-                qCWarning(SteamLog) << "No" << name << "section in" << path
-                                    << "- compatibility tools chosen in Steam will not be detected";
+                if (log)
+                    qCWarning(SteamLog) << "No" << name << "section in" << path
+                                        << "- compatibility tools chosen in Steam will not be detected";
                 return;
             }
             node = child->second.get();
@@ -156,8 +162,10 @@ namespace
         }
 
         // App 0 is the tool for every game that has no entry of its own and no Linux build
-        qCInfo(SteamLog) << path << "sets a compatibility tool for" << compat.chosen.size() - compat.chosen.contains("0"_L1)
-                         << "games, default" << compat.chosen.value("0"_L1, "unset"_L1);
+        if (log)
+            qCInfo(SteamLog) << path << "sets a compatibility tool for"
+                             << compat.chosen.size() - compat.chosen.contains("0"_L1) << "games, default"
+                             << compat.chosen.value("0"_L1, "unset"_L1);
     }
 } // namespace
 
@@ -854,10 +862,9 @@ namespace
     // One Steam install's appinfo, kept in memory for as long as someone has this
     std::shared_ptr<AppInfoVDF> holdAppInfo(const QString &steamRoot)
     {
-        auto *appInfo = AppInfoVDF::loadForSteamRoot(steamRoot);
+        auto *appInfo = AppInfoVDF::loadForSteamRoot(steamRoot, true);
         if (appInfo == nullptr)
             return {};
-        appInfo->hold();
         return {appInfo, [](AppInfoVDF *held) { held->release(); }};
     }
 } // namespace
@@ -1861,6 +1868,7 @@ std::function<Store::GameCheck()> Steam::gameCheck(const Game *game)
     const auto appId = game->id();
     const auto steamRoot = static_cast<const SteamGame *>(game)->steamRoot();
     QByteArray inputs;
+    if (!m_readEverything)
     {
         QMutexLocker lock{&m_scannedGamesMutex};
         // A scan that is about to publish may already have another object here, with inputs to match
@@ -1897,8 +1905,8 @@ std::function<Store::GameCheck()> Steam::gameCheck(const Game *game)
         if (!manifest)
             return {};
 
-        auto compat = readValveCompatTools(appInfo.get());
-        readChosenCompatTools(steamRoot, compat);
+        auto compat = readValveCompatTools(appInfo.get(), false);
+        readChosenCompatTools(steamRoot, compat, false);
         const auto installDir = steamInstallDir(*manifest, *sections);
         // See lostItsWine in readLibrary()
         const bool lostItsWine = (wine.isEmpty() || !QFileInfo{wine}.isFile()) && QFileInfo::exists(prefix);
@@ -1923,12 +1931,17 @@ std::function<Store::GameCheck()> Steam::gameCheck(const Game *game)
     };
 }
 
-void Steam::gameReplaced(const Game *previous, Game *now)
+void Steam::gameReplaced(const Game *previous, Game *now, bool sameState)
 {
     QMutexLocker lock{&m_scannedGamesMutex};
     for (auto &scanned : m_scannedGames)
-        if (scanned.game == previous)
-            scanned.game = now;
+    {
+        if (scanned.game != previous)
+            continue;
+        scanned.game = now;
+        if (!sameState)
+            scanned.inputs.clear();
+    }
 }
 
 void Steam::finishScan()
