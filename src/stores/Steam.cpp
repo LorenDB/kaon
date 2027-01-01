@@ -10,6 +10,7 @@
 #include <QFileSystemWatcher>
 #include <QHash>
 #include <QLoggingCategory>
+#include <QMutexLocker>
 #include <QProcess>
 #include <QRegularExpression>
 #include <QSet>
@@ -22,6 +23,7 @@
 #include <QtConcurrentRun>
 
 #include <algorithm>
+#include <memory>
 #include <optional>
 
 #ifdef __GLIBC__
@@ -471,27 +473,13 @@ namespace
                                     {{"which"_L1, parts.size() >= 2 ? parts[parts.size() - 2] : QString{}}});
     }
 
-    // Paths come from every library index Steam has used. Which games are installed comes from
-    // appmanifest_*.acf, which Steam rewrites as a download starts, finishes, or is removed.
-    ClientLibrary scanSteamClient(const QString &steamRoot, const QString &flatpakAppId, const QString &name, bool log)
+    // From every library index Steam has used
+    QHash<QString, LibraryRoot> findLibraries(const QString &steamRoot, const QString &flatpakAppId, bool log)
     {
-        ClientLibrary result;
-        result.appInfoMtime = AppInfoVDF::latestModified(steamRoot);
-
-        const QStringList indexes = {
-            steamRoot + "/steamapps/libraryfolders.vdf"_L1,
-            steamRoot + "/config/libraryfolders.vdf"_L1,
-            steamRoot + "/appcache"_L1,
-            steamRoot + "/appcache/appinfo.vdf"_L1,
-            steamRoot + "/appcache/appinfo"_L1,
-        };
-        result.watchPaths << steamRoot + "/steamapps"_L1;
-        for (const auto &index : indexes)
-            result.watchPaths << index;
-
         QHash<QString, LibraryRoot> libraries;
         addLibrary(libraries, steamRoot, {}, flatpakAppId, steamRoot);
-        for (const auto &index : {indexes.at(0), indexes.at(1)})
+        for (const auto &index :
+             {steamRoot + "/steamapps/libraryfolders.vdf"_L1, steamRoot + "/config/libraryfolders.vdf"_L1})
         {
             if (!QFileInfo::exists(index))
                 continue;
@@ -508,13 +496,42 @@ namespace
             else if (log)
                 qCWarning(SteamLog) << "Could not read" << configPath << "while looking for Steam library folders";
         }
+        return libraries;
+    }
+
+    // Whether a manifest says more about its app than one for the same app in another library
+    bool isBetterManifest(const Manifest &manifest, const Manifest &other)
+    {
+        const auto rank = manifestRank(manifest);
+        const auto otherRank = manifestRank(other);
+        return rank > otherRank || (rank == otherRank && manifest.lastUpdated > other.lastUpdated);
+    }
+
+    // Which games are installed comes from appmanifest_*.acf, which Steam rewrites as a download starts, finishes, or is
+    // removed.
+    ClientLibrary scanSteamClient(const QString &steamRoot, const QString &flatpakAppId, const QString &name, bool log)
+    {
+        ClientLibrary result;
+        result.appInfoMtime = AppInfoVDF::latestModified(steamRoot);
+
+        const QStringList indexes = {
+            steamRoot + "/steamapps/libraryfolders.vdf"_L1,
+            steamRoot + "/config/libraryfolders.vdf"_L1,
+            steamRoot + "/appcache"_L1,
+            steamRoot + "/appcache/appinfo.vdf"_L1,
+            steamRoot + "/appcache/appinfo"_L1,
+        };
+        result.watchPaths << steamRoot + "/steamapps"_L1;
+        for (const auto &index : indexes)
+            result.watchPaths << index;
+
+        const auto libraries = findLibraries(steamRoot, flatpakAppId, log);
 
         auto acfCount = 0;
         QHash<QString, Manifest> best;
         const auto consider = [&](Manifest manifest) {
             const auto existing = best.constFind(manifest.appId);
-            if (existing == best.cend() || manifestRank(manifest) > manifestRank(*existing) ||
-                (manifestRank(manifest) == manifestRank(*existing) && manifest.lastUpdated > existing->lastUpdated))
+            if (existing == best.cend() || isBetterManifest(manifest, *existing))
                 best.insert(manifest.appId, manifest);
         };
 
@@ -685,10 +702,14 @@ public:
         {
             if (Store::quitting())
                 break;
-            if (!QFileInfo{entry.filePath() + "/pfx"_L1}.isDir())
-                continue;
-            apps.insert(entry.fileName(), {entry.filePath(), QFileInfo{entry.filePath() + "/version"_L1}.lastModified()});
+            addPrefix(apps, entry.fileName(), entry.filePath());
         }
+    }
+
+    // Only that app's prefix, for when it is the only one newest() is asked about
+    void addApp(const QString &library, const QString &appId)
+    {
+        addPrefix(m_byLibrary[library], appId, library + "/steamapps/compatdata/"_L1 + appId);
     }
 
     // installDrive wins a tie, matching the old search that started there and kept the first equal mtime.
@@ -715,6 +736,12 @@ public:
     }
 
 private:
+    static void addPrefix(QHash<QString, PrefixHit> &apps, const QString &appId, const QString &compatdata)
+    {
+        if (QFileInfo{compatdata + "/pfx"_L1}.isDir())
+            apps.insert(appId, {compatdata, QFileInfo{compatdata + "/version"_L1}.lastModified()});
+    }
+
     QHash<QString, QHash<QString, PrefixHit>> m_byLibrary;
 };
 
@@ -822,6 +849,16 @@ namespace
             }
         }
         return QCryptographicHash::hash(data, QCryptographicHash::Blake2b_160);
+    }
+
+    // One Steam install's appinfo, kept in memory for as long as someone has this
+    std::shared_ptr<AppInfoVDF> holdAppInfo(const QString &steamRoot)
+    {
+        auto *appInfo = AppInfoVDF::loadForSteamRoot(steamRoot);
+        if (appInfo == nullptr)
+            return {};
+        appInfo->hold();
+        return {appInfo, [](AppInfoVDF *held) { held->release(); }};
     }
 } // namespace
 
@@ -1550,7 +1587,7 @@ bool Steam::readLibrary(QList<Game *> &games)
     // What one client's scan holds on to until its games are built
     struct Client
     {
-        AppInfoVDF *appInfo = nullptr;
+        std::shared_ptr<AppInfoVDF> appInfo;
         CompatTools compat;
         ClientLibrary library;
         PrefixIndex prefixes;
@@ -1574,8 +1611,8 @@ bool Steam::readLibrary(QList<Game *> &games)
         install.count = 0;
         install.hasSteamVR = false;
         // Each client has its own appinfo. The native cache lists owned apps the Flatpak install may not run.
-        client.appInfo = AppInfoVDF::loadForSteamRoot(install.path);
-        client.compat = readValveCompatTools(client.appInfo);
+        client.appInfo = holdAppInfo(install.path);
+        client.compat = readValveCompatTools(client.appInfo.get());
         readChosenCompatTools(install.path, client.compat);
 
         QElapsedTimer elapsed;
@@ -1794,9 +1831,8 @@ bool Steam::readLibrary(QList<Game *> &games)
         qCInfo(SteamLog) << "Rescan kept" << kept << "unchanged Steam apps and read" << built << "again";
 
     // The cache is only needed while scanning, and it grows with the account's history
-    for (const auto &client : std::as_const(clients))
-        if (client.appInfo != nullptr)
-            client.appInfo->release();
+    for (auto &client : clients)
+        client.appInfo.reset();
 #ifdef __GLIBC__
     // glibc keeps freed memory in this worker thread's arena, where nothing else is likely to reuse it
     malloc_trim(0);
@@ -1815,8 +1851,84 @@ bool Steam::readLibrary(QList<Game *> &games)
     m_scannedWatchPaths = watchPaths;
     m_scannedWatchPaths.removeDuplicates();
     // Last, so nothing can throw after it: Store deletes the new games of a scan that fails
+    QMutexLocker lock{&m_scannedGamesMutex};
     m_scannedGames = std::move(scannedGames);
     return true;
+}
+
+std::function<Store::GameCheck()> Steam::gameCheck(const Game *game)
+{
+    const auto appId = game->id();
+    const auto steamRoot = static_cast<const SteamGame *>(game)->steamRoot();
+    QByteArray inputs;
+    {
+        QMutexLocker lock{&m_scannedGamesMutex};
+        // A scan that is about to publish may already have another object here, with inputs to match
+        if (const auto scanned = m_scannedGames.value(steamRoot + '\n'_L1 + appId); scanned.game == game)
+            inputs = scanned.inputs;
+    }
+
+    // The same steps as in readLibrary(), for one app
+    return [appId,
+            steamRoot,
+            inputs,
+            flatpakAppId = game->flatpakAppId(),
+            wine = game->wineBinary(),
+            prefix = game->winePrefix()]() -> GameCheck {
+        const auto appInfo = holdAppInfo(steamRoot);
+        bool idOk = false;
+        const auto numericId = appId.toUInt(&idOk);
+        const auto sections = idOk && appInfo ? appInfo->parseApp(numericId) : std::nullopt;
+        if (!sections)
+            return {};
+
+        QStringList libraryPaths;
+        PrefixIndex prefixes;
+        std::optional<Manifest> manifest;
+        for (const auto &library : findLibraries(steamRoot, flatpakAppId, false))
+        {
+            libraryPaths << library.path;
+            prefixes.addApp(library.path, appId);
+            auto found = readManifest(library.path + "/steamapps/appmanifest_"_L1 + appId + ".acf"_L1, library.path);
+            if (found && found->appId == appId && isInstalled(*found) && (!manifest || isBetterManifest(*found, *manifest)))
+                manifest = std::move(found);
+        }
+        // Uninstalled, or listed in a way only a scan of everything makes sense of
+        if (!manifest)
+            return {};
+
+        auto compat = readValveCompatTools(appInfo.get());
+        readChosenCompatTools(steamRoot, compat);
+        const auto installDir = steamInstallDir(*manifest, *sections);
+        // See lostItsWine in readLibrary()
+        const bool lostItsWine = (wine.isEmpty() || !QFileInfo{wine}.isFile()) && QFileInfo::exists(prefix);
+        if (!inputs.isEmpty() && !lostItsWine &&
+            inputs == gameInputs(*manifest, steamRoot, libraryPaths, installDir, *sections, compat, prefixes))
+            return {.unchanged = true};
+
+        auto now = std::make_unique<SteamGame>(appId,
+                                               manifest->libraryPath,
+                                               libraryPaths,
+                                               steamRoot,
+                                               flatpakAppId,
+                                               *sections,
+                                               installDir,
+                                               compat,
+                                               *manifest,
+                                               prefixes,
+                                               nullptr);
+        if (!now->isValid())
+            return {};
+        return {.game = now.release()};
+    };
+}
+
+void Steam::gameReplaced(const Game *previous, Game *now)
+{
+    QMutexLocker lock{&m_scannedGamesMutex};
+    for (auto &scanned : m_scannedGames)
+        if (scanned.game == previous)
+            scanned.game = now;
 }
 
 void Steam::finishScan()

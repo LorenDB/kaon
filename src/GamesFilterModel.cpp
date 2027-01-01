@@ -112,10 +112,13 @@ void GamesFilterModel::registerStore(Store *store)
     connect(store, &QAbstractItemModel::modelReset, this, note);
     connect(store, &QAbstractItemModel::rowsInserted, this, [note](const QModelIndex &, int, int) { note(); });
     connect(store, &QAbstractItemModel::rowsRemoved, this, [note](const QModelIndex &, int, int) { note(); });
-    connect(store, &Store::knowsGamesChanged, this, [this, note] {
+    const auto noteGames = [this, note] {
         note();
         scheduleGamesChanged();
-    });
+    };
+    connect(store, &Store::knowsGamesChanged, this, noteGames);
+    // One game was replaced in its place, which doesn't have to move any row here
+    connect(store, &QAbstractItemModel::dataChanged, this, noteGames);
     updateScanning();
 }
 
@@ -293,6 +296,12 @@ Game *GamesFilterModel::gameByIdentity(int store, const QString &id) const
             if (game && game->store() == which && game->settingsId() == id)
                 return game;
     return nullptr;
+}
+
+void GamesFilterModel::checkFirst(Game *game)
+{
+    for (auto *store : std::as_const(m_stores))
+        store->checkFirst(game);
 }
 
 bool GamesFilterModel::retargetBeforeReset(const QList<Game *> &previous, const QList<Game *> &current)

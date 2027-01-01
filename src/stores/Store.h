@@ -2,7 +2,12 @@
 
 #include <QAbstractListModel>
 #include <QFuture>
+#include <QHash>
 #include <QList>
+#include <QPointer>
+#include <QSet>
+
+#include <functional>
 
 #include "Game.h"
 
@@ -32,6 +37,9 @@ public:
     virtual QString storeRoot() const = 0;
     // Starts a scan and returns immediately. A scan that is already running is followed by one more.
     Q_INVOKABLE void scanStore();
+    // Reads one of the last session's games again right away, when the scan hasn't got to it yet. For the game the player
+    // opened: it can be played as soon as its own files were checked, rather than everyone's.
+    void checkFirst(Game *game);
     int count() const;
     bool scanning() const { return m_scanning; }
     // True once a scan has put its games in the model, even when it found none
@@ -76,7 +84,21 @@ protected:
     // UI thread, after the new games are in the model and before scanning goes back to false.
     virtual void finishScan() {}
 
-    // A game with nothing in it, for load() to fill
+    // What became of reading one game again. With neither set that game waits for the scan, e.g. because it is gone.
+    struct GameCheck
+    {
+        // Nothing it was read from has changed since the last session
+        bool unchanged = false;
+        // The game as it is now, parentless. It takes the old one's place if it differs.
+        Game *game = nullptr;
+    };
+    // UI thread. Returns what reads that game again on a worker thread, where a scan may be running beside it: take along
+    // everything it needs from here. Without one, games of this store wait for its scan.
+    virtual std::function<GameCheck()> gameCheck(const Game *) { return {}; }
+    // UI thread, while no scan of this store runs. previous is about to be deleted, and now is on show in its place.
+    virtual void gameReplaced(const Game *, Game *) {}
+
+    // A game with nothing in it, for load() to fill. From any thread.
     virtual Game *emptyGame() const = 0;
     // What the next start shows before its first scan is done. saveLibrary() runs on the worker thread after a scan that is
     // about to be published; loadLibrary() on the UI thread, before the first one. sameBuild is false when another version
@@ -94,11 +116,20 @@ private:
     QString cacheName() const;
     void startScan();
     void replaceGames(const QList<Game *> &games);
-    void publishScan(const QList<Game *> &games);
+    void finishCheck(const QPointer<Game> &was, Game *now, bool unchanged);
+    void keepCheckedGames(QList<Game *> &games);
+    void dropReplaced();
+    void publishScan(QList<Game *> games);
     void endScan();
     void noteLauncherFinished();
 
     QFuture<void> m_scanFuture;
+    // settingsId() of the games checkFirst() is reading
+    QSet<QString> m_checking;
+    // Games on show that checkFirst() is done with, until a scan publishes. The player can remove one before that.
+    QList<QPointer<Game>> m_checked;
+    // Games that left the model while a scan may still use them, and what is on show instead
+    QHash<Game *, Game *> m_replaced;
     bool m_autoscan = true;
     bool m_scanning = false;
     bool m_published = false;

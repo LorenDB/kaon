@@ -3,6 +3,7 @@
 #include <atomic>
 #include <exception>
 #include <functional>
+#include <memory>
 
 #include <QCoreApplication>
 #include <QDataStream>
@@ -60,6 +61,27 @@ namespace
         if (elapsed.elapsed() > 1000)
             qCDebug(StoreLog) << "Reading ahead for the statuses of" << fresh.size() << "games took" << elapsed.elapsed()
                               << "ms";
+    }
+
+    // Threads of its own. Library scans can hold all of the global pool's, and this is for not waiting for them.
+    QThreadPool *checkPool()
+    {
+        // A child of the application, which waits for what still runs when it goes away
+        static const auto pool = [] {
+            auto p = new QThreadPool{qApp};
+            p->setMaxThreadCount(4);
+            return p;
+        }();
+        return pool;
+    }
+
+    QByteArray savedGame(const Game *game)
+    {
+        QByteArray content;
+        QDataStream out{&content, QIODevice::WriteOnly};
+        out.setVersion(QDataStream::Qt_6_10);
+        game->save(out);
+        return content;
     }
 } // namespace
 
@@ -235,6 +257,127 @@ void Store::scanStore()
     startScan();
 }
 
+void Store::checkFirst(Game *game)
+{
+    if (!game || !game->awaitingLibraryCheck() || !m_games.contains(game))
+        return;
+    const auto id = game->settingsId();
+    if (m_checking.contains(id))
+        return;
+    const auto check = gameCheck(game);
+    if (!check)
+        return;
+    m_checking.insert(id);
+
+    (void)QtConcurrent::run(
+        checkPool(),
+        [this, check, id, name = game->name(), was = QPointer<Game>{game}, before = savedGame(game), uiThread = thread()] {
+            if (quitting())
+                return;
+
+            QElapsedTimer elapsed;
+            elapsed.start();
+            std::unique_ptr<Game> now;
+            auto unchanged = false;
+            try
+            {
+                const auto found = check();
+                now.reset(found.game);
+                unchanged = now ? savedGame(now.get()) == before : found.unchanged;
+                if (unchanged && !now)
+                {
+                    // The one on show belongs to the UI thread, which may delete it
+                    now.reset(emptyGame());
+                    QDataStream in{before};
+                    in.setVersion(QDataStream::Qt_6_10);
+                    now->load(in);
+                }
+                if (now)
+                    GameStatus::readAhead(now.get());
+            }
+            catch (const std::exception &e)
+            {
+                qCWarning(StoreLog) << "Could not check" << name << "ahead of the library scan:" << e.what();
+                now.reset();
+                unchanged = false;
+            }
+            if (quitting())
+                return;
+
+            qCInfo(StoreLog) << "Checked" << name << "ahead of the library scan in" << elapsed.elapsed() << "ms:"
+                             << (unchanged ? "unchanged" :
+                                 now       ? "changed" :
+                                             "left to the scan");
+            if (unchanged)
+                now.reset();
+            else if (now)
+                now->moveToThread(uiThread);
+            QMetaObject::invokeMethod(
+                this,
+                [this, id, was, game = now.release(), unchanged] {
+                    m_checking.remove(id);
+                    finishCheck(was, game, unchanged);
+                },
+                Qt::QueuedConnection);
+        });
+}
+
+void Store::finishCheck(const QPointer<Game> &was, Game *now, bool unchanged)
+{
+    const auto row = was ? m_games.indexOf(was) : -1;
+    // The scan may have been faster
+    if (row < 0 || !was->fromLastSession())
+    {
+        delete now;
+        return;
+    }
+    if (unchanged)
+    {
+        m_checked << was;
+        was->setFromLastSession(false);
+        GameStatus::instance()->refreshGame(was);
+        return;
+    }
+    if (!now)
+        return;
+
+    // As in replaceGames(), for this one game
+    now->setParent(this);
+    const auto announce = GamesFilterModel::instance()->retargetBeforeReset({was}, {now});
+    m_games[row] = now;
+    emit dataChanged(index(row), index(row));
+    GamesFilterModel::instance()->retargetAfterReset(announce);
+
+    m_checked << now;
+    // The scan reads the old one to see what changed, and may hand it back
+    m_replaced.insert(was, now);
+    if (!m_activeScan)
+        dropReplaced();
+}
+
+// The scan made its own object for a game it read again. When that says the same as the one that was checked meanwhile,
+// the one on show stays: the player may be setting it up.
+void Store::keepCheckedGames(QList<Game *> &games)
+{
+    for (const auto &checked : std::as_const(m_checked))
+        for (auto *game : std::as_const(games))
+            if (checked && game != checked && game->settingsId() == checked->settingsId() &&
+                savedGame(game) == savedGame(checked))
+                m_replaced.insert(game, checked);
+    for (auto *&game : games)
+        game = m_replaced.value(game, game);
+}
+
+void Store::dropReplaced()
+{
+    for (auto it = m_replaced.cbegin(); it != m_replaced.cend(); ++it)
+    {
+        gameReplaced(it.key(), it.value());
+        it.key()->deleteLater();
+    }
+    m_replaced.clear();
+}
+
 void Store::startScan()
 {
     m_activeScan = true;
@@ -303,8 +446,10 @@ void Store::startScan()
         {
             QMetaObject::invokeMethod(
                 this,
-                [this, games, failed] {
-                    for (auto *game : games)
+                [this, games, failed]() mutable {
+                    for (auto *&game : games)
+                        game = m_replaced.value(game, game);
+                    for (auto *game : std::as_const(games))
                         if (!m_games.contains(game))
                             delete game;
                     // A failed scan says nothing about last session's games. Keep them, and keep using the saved
@@ -317,6 +462,7 @@ void Store::startScan()
                         for (auto *game : std::as_const(m_games))
                             game->setFromLastSession(false);
                     }
+                    dropReplaced();
                     endScan();
                 },
                 Qt::QueuedConnection);
@@ -344,19 +490,22 @@ void Store::replaceGames(const QList<Game *> &games)
     endResetModel();
     GamesFilterModel::instance()->retargetAfterReset(announce);
 
+    m_checked.clear();
     const QSet<Game *> kept{games.cbegin(), games.cend()};
     for (auto *game : previous)
         if (!kept.contains(game))
             game->deleteLater();
 }
 
-void Store::publishScan(const QList<Game *> &games)
+void Store::publishScan(QList<Game *> games)
 {
+    keepCheckedGames(games);
     // Before the model resets: what listens to that works out the statuses again, and these can be now
-    for (auto *game : games)
+    for (auto *game : std::as_const(games))
         game->setFromLastSession(false);
     m_showsLastSession = false;
     replaceGames(games);
+    dropReplaced();
 
     m_published = true;
     finishScan();

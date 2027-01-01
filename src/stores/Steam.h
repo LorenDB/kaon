@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QElapsedTimer>
 #include <QHash>
+#include <QMutex>
 #include <QQmlEngine>
 #include <QStringList>
 #include <QVariant>
@@ -67,6 +68,8 @@ private:
     Game *emptyGame() const final;
     void saveLibrary(QDataStream &out, const QList<Game *> &games) const final;
     bool loadLibrary(QDataStream &in, QList<Game *> &games, bool sameBuild) final;
+    std::function<GameCheck()> gameCheck(const Game *game) final;
+    void gameReplaced(const Game *previous, Game *now) final;
     void discover(bool report);
     void ensureLibraryWatch();
     void applyLibraryWatch(const QStringList &paths);
@@ -113,8 +116,8 @@ private:
     QStringList m_scannedWatchPaths;
 
     // What the last scan built each app from, by Steam install and app id. A rescan keeps the Game when that hasn't
-    // changed, instead of walking its install folder again. The first scan has the last session's to go by. Only
-    // readLibrary() uses this once scans run, and they never overlap.
+    // changed, instead of walking its install folder again. The first scan has the last session's to go by. Scans never
+    // overlap, and only readLibrary() changes this while one runs. gameCheck() reads it meanwhile, hence the mutex.
     struct ScannedGame
     {
         QByteArray inputs;
@@ -122,6 +125,7 @@ private:
         Game *game = nullptr;
     };
     QHash<QString, ScannedGame> m_scannedGames;
+    QMutex m_scannedGamesMutex;
     // Set on the UI thread, taken by the scan thread
     std::atomic_bool m_readEverything = false;
 };

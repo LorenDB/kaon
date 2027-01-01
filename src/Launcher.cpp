@@ -4,6 +4,7 @@
 #include <QSettings>
 
 #include "GameStatus.h"
+#include "GamesFilterModel.h"
 #include "UevrPlugins.h"
 #include "WinePrefix.h"
 
@@ -83,6 +84,7 @@ void Launcher::play(Game *game)
         return;
     if (game->awaitingLibraryCheck())
     {
+        GamesFilterModel::instance()->checkFirst(game);
         emit GameStatus::instance()->noticed("Kaon is still checking %1. Play waits until that finishes."_L1.arg(game->name()),
                                              "warn"_L1);
         return;

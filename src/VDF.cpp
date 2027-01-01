@@ -698,9 +698,17 @@ std::optional<QList<AppInfoVDF::SectionData>> AppInfoVDF::parseApp(AppId_t appId
     return parseBinaryVdf(bytes + it->offset, it->size, m_fileVersion >= Version41, m_data.constData(), m_strings);
 }
 
+void AppInfoVDF::hold()
+{
+    QMutexLocker lock{&appInfoMutex()};
+    ++m_holds;
+}
+
 void AppInfoVDF::release()
 {
     QMutexLocker lock{&appInfoMutex()};
+    if (--m_holds > 0)
+        return;
     m_data = {};
     m_strings = {};
     m_legacyApps = {};
